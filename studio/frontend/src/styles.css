@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+/* Design tokens of the studio (src/ui/DESIGN-SYSTEM.md). Components use the semantic names (bg-surface, text-muted,
+   border-line, bg-ok-bg ...), never raw hex, so light and dark switch in one place. Contrast pairs are listed in
+   DESIGN-SYSTEM.md (all text pairs >= 4.5:1, borders that carry meaning >= 3:1). */
+:root {
+  --ground: #f6f7f9; --surface: #ffffff; --sunken: #f1f3f6;
+  --line: #e3e7ee; --line-strong: #8a94a6;
+  --ink: #101828; --ink-2: #475467; --muted: #5d6b82;
+  --brand-50: #eef0ff; --brand-100: #e0e3ff; --brand-500: #4f4fe0; --brand-600: #4141c4; --brand-700: #3a3ab3;
+  --on-brand: #ffffff;
+  --ok-fg: #047857; --ok-bg: #ecfdf5; --ok-line: #a7f3d0;
+  --warn-fg: #b45309; --warn-bg: #fffbeb; --warn-line: #fde68a;
+  --err-fg: #be123c; --err-bg: #fff1f2; --err-line: #fecdd3;
+  --idle-fg: #475467; --idle-bg: #f1f3f6; --idle-line: #e3e7ee;
+  --canvas: #f2f3f7; --canvas-dot: #d9dde6; --edge: #8a94a6;
+  --scrim: rgb(16 24 40 / 0.36);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #0f1218; --surface: #161a22; --sunken: #1c212b;
+    --line: #2a313d; --line-strong: #636d7e;
+    --ink: #e8ebf1; --ink-2: #b4bdcc; --muted: #96a1b3;
+    --brand-50: #23264a; --brand-100: #2d3160; --brand-500: #5b5bea; --brand-600: #6e6ef0; --brand-700: #b9bcff;
+    --ok-fg: #6ee7b7; --ok-bg: #0f2a22; --ok-line: #1f5b47;
+    --warn-fg: #fcd34d; --warn-bg: #2e2410; --warn-line: #5c4714;
+    --err-fg: #fda4af; --err-bg: #33161d; --err-line: #6b2533;
+    --idle-fg: #b4bdcc; --idle-bg: #222833; --idle-line: #2a313d;
+    --canvas: #12161d; --canvas-dot: #262c37; --edge: #7a8496;
+    --scrim: rgb(0 0 0 / 0.55);
+    color-scheme: dark;
+  }
+}
+
+@theme inline {
+  --font-sans: "Pretendard Variable", Pretendard, "Noto Sans KR", "Malgun Gothic", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --color-ground: var(--ground); --color-surface: var(--surface); --color-sunken: var(--sunken);
+  --color-line: var(--line); --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink); --color-ink-2: var(--ink-2); --color-muted: var(--muted);
+  --color-brand-50: var(--brand-50); --color-brand-100: var(--brand-100); --color-brand-500: var(--brand-500);
+  --color-brand-600: var(--brand-600); --color-brand-700: var(--brand-700); --color-on-brand: var(--on-brand);
+  --color-ok-fg: var(--ok-fg); --color-ok-bg: var(--ok-bg); --color-ok-line: var(--ok-line);
+  --color-warn-fg: var(--warn-fg); --color-warn-bg: var(--warn-bg); --color-warn-line: var(--warn-line);
+  --color-err-fg: var(--err-fg); --color-err-bg: var(--err-bg); --color-err-line: var(--err-line);
+  --color-idle-fg: var(--idle-fg); --color-idle-bg: var(--idle-bg); --color-idle-line: var(--idle-line);
+  --color-canvas: var(--canvas);
+}
+
+@layer base {
+  html, body { background: var(--ground); color: var(--ink); }
+  body { margin: 0; font-family: var(--font-sans); font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+  :focus-visible { outline: 2px solid var(--brand-500); outline-offset: 2px; }
+  ::selection { background: var(--brand-100); }
+}
+
+.num { font-variant-numeric: tabular-nums; }
+.skeleton { background: linear-gradient(90deg, var(--sunken), var(--line), var(--sunken)); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; border-radius: 6px; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+
+/* React Flow, quieted to the tokens */
+.react-flow { --xy-background-color: var(--canvas); --xy-edge-stroke: var(--edge); --xy-minimap-background-color: var(--surface);
+  --xy-controls-button-background-color: var(--surface); --xy-controls-button-color: var(--ink-2);
+  --xy-controls-button-border-color: var(--line); --xy-controls-button-background-color-hover: var(--sunken); }
+.react-flow__handle { width: 10px; height: 10px; background: var(--line-strong); border: 2px solid var(--surface); }
+.react-flow__handle.connectingto, .react-flow__handle:hover { background: var(--brand-500); }
+.react-flow__edge-text { font-size: 12px; font-weight: 600; }
+.react-flow__edge.selected .react-flow__edge-path { stroke: var(--brand-500) !important; stroke-width: 2.5; }
+.react-flow__node:focus-visible { outline: none; }
+.react-flow__node:focus-visible > div { outline: 2px solid var(--brand-500); outline-offset: 3px; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }

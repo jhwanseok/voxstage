@@ -15,6 +15,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!studio/frontend/src/lib/
 lib64/
 parts/
 sdist/
@@ -220,3 +221,15 @@ __marimo__/
 # voxstage
 runs/
 data/audio/
+
+# studio
+studio/exports/
+studio/**/node_modules/
+studio/**/.venv/
+studio/**/__pycache__/
+studio/**/dist/
+
+# studio end-to-end test output
+studio/e2e/.out/
+studio/frontend/test-results/
+studio/frontend/playwright-report/
