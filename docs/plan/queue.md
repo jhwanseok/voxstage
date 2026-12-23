@@ -50,6 +50,22 @@ engine's tests must still pass. Specs `docs/plan/specs/ST*.md` are written after
 | ST2 | Publication history, diff, rollback, sibling check, roles | [ST2 spec](specs/ST2-history-diff-rollback-sibling-check.md) (built 2026-11-01, D1 to D5 decided; owner chose ST2 before ST3 on 2026-10-31) | ST1 | done | (Flow editing for the nine kinds, properties panel, layout, validation display and publish from the editor were built in ST-UI.) Built in ST2: diff by meaning and as text, rollback of the bot's own files (shared files stay), keep-newest-5, sibling check, publish dialog summary, roles by `X-Studio-User`, one Playwright test. |
 | ST3 | Notices, wording, rule words, slot lists, policy warning | [ST3 spec](specs/ST3-notices-wording-rules.md) (D1 to D6 decided 2026-11-01) | ST2 | done | No engine change. `notices.yaml` is now a bot setting (kind `notices`, migration 0005); 안내 문구 page (fixed notices with reorder and a live `applies_when` check by the engine, 17 situation wordings with the `{value}` check and reset to the starter), 응답 규칙 page (yes/no words, commands, corrections, confusions, and a sentence test run by the engine's tokenizer and matcher), 속성 목록 on 데이터 (keypad-only attributes, read-back attributes with their format), warning `policy_value_missing` (policy values stay studio only), per-item translation tracking. All checks are the engine loaders' own. **Tests:** backend 106, frontend 82 Vitest, `tsc` and build, 2 Playwright tests (the new one edits a wording and a notice, publishes, and checks the export and a chat reply). The preview chat was built earlier (ST-CHAT). **Open:** drag to reorder fixed notices (buttons only), a point-and-click `applies_when` builder. |
 
+## Speech-to-speech track (approved 2026-12-23)
+
+Decided in [ADR 0015](../decisions/0015-speech-to-speech-track.md) and the decision sheet section "S2S decisions": a
+speech-to-speech model (Gemini Live) in front of the rule engine, before S3. Runs take only items numbered `S2S-...`
+("Run the next S2S item of docs/plan/queue.md"). The protocol below applies with these changes: work on branches
+`wip/S2S-*`; the engine core is not edited; a run that needs the paid API key is started by the owner with the key in the
+environment, never by a scheduled run, and always with `--max-usd`; tests need no network and no key. Engine runs (`R...`) and studio
+runs (`ST...`) do not take these items.
+
+| # | Item | Spec | Depends on | Status | Handoff note |
+|---|---|---|---|---|---|
+| S2S-0 | Plan change, ADR 0015, decision sheet section, specs S2S-1 to S2S-3, README refresh | (this change, no spec) | S1 on `main` (2026-12-23) | done | Documents only, no code, no API call. |
+| S2S-1 | Feasibility of Gemini Live in front of the engine: 20 Korean sentences, 120 trials; decides stable, branch B, branch C or stop | [S2S-1](specs/S2S-1-feasibility.md) | S2S-0 | needs decisions | Waits for the owner to confirm the thresholds (decision S2S-D9), the spend cap, the paid key and the audio source (S2S-D10). |
+| S2S-2 | Minimal integration: local page, backend, keypad, barge-in, event log; balance inquiry with identity check, FAQ and hand-off by voice | [S2S-2](specs/S2S-2-minimal-integration.md) | S2S-1 (its outcome and configuration) | needs decisions | Waits for S2S-1 and for the owner's answers listed at the end of the spec. |
+| S2S-3 | "Gemini alone" against "Gemini plus rule engine": 22 Korean bank scenarios x 3 repeats on the same audio; cap 10 USD | [S2S-3](specs/S2S-3-comparison.md) | S2S-2 | needs decisions | Waits for S2S-2 and for the owner's answers listed at the end of the spec. |
+
 ## Run protocol (every run follows this, and nothing else)
 
 1. Work in the repo on branch `dev`. Never push to `main`. Never merge.
