@@ -21,6 +21,25 @@ This item builds a measuring script, not the product. The adapter, the backend a
   changed, then mandatory notices are played by a separate text-to-speech. What "often" means is in the thresholds.
 - Keypad digits never go to Gemini. (In this item the keypad is not used; spoken digits are a probe, see the sentences.)
 
+## Step 0: connection check of the model (before any trial)
+
+Checked fact, reported by the orchestrator session: on 2026-12-23 `GET /v1beta/models` with the owner's key listed
+`gemini-live-1` with an empty `supportedGenerationMethods`, while `gemini-4-live` and `gemini-3.8-live` listed
+`bidiGenerateContent`. The vendor docs say `gemini-live-1` supports both `BidiGenerateContent` and the Live Interactions
+API ([capabilities](https://aistudio.google.com/docs/live-api/capabilities)), so this is **unresolved, not a proven block**.
+(The list call was made by that session, not re-run here.)
+
+The first step of the run, before the 120 trials and at a cost of a few cents at most: open one Live session to
+`gemini-live-1` over `BidiGenerateContent`, send a few seconds of synthetic Korean audio, and record the outcome (connected
+or the error text), together with the `language_code` check (`ko-KR`, then `ko`). If the surface the docs name for it
+(the Live Interactions API) works, say so and use that if the runner can; otherwise:
+
+- **Proposed fallback, owner to confirm: `gemini-4-live`.** Same audio price on the pricing page (0.005 USD per minute in,
+  0.018 USD per minute out, read 2026-12-24); `BLOCKING` function calls are supported in its default mode per its model
+  page (the orchestrator's reading; the capabilities table lists `NON_BLOCKING` as default with `BLOCKING` available, so
+  re-verify in this step). Switching is not automatic: the run stops and asks, because the model is decision S2S-D1
+  (ADR 0015). The thresholds and the sentences do not change with the model.
+
 ## What is measured
 
 Four things, per trial. A trial is one sentence, played once as audio into a fresh Live session, with one function
@@ -144,7 +163,7 @@ call, every changed wording, every route difference.
 ## Stop and report
 
 - If spend would pass the cap, stop the run and report the spend so far.
-- If the API rejects `gemini-live-1`, `ko-KR` and `ko`, or the key has no access, stop; do not switch model.
+- If step 0 fails for `gemini-live-1` on every surface, or the key has no access, stop and report; do not switch model on your own (`gemini-4-live` is a proposed fallback for the owner to confirm).
 - On rate-limit errors (`RESOURCE_EXHAUSTED`) in more than 10 percent of trials, stop; do not retry in a loop.
 - The free tier allows 20 requests a day and uses submitted content to improve the vendor's products (only synthetic
   data goes through in any case), so a 120-trial run needs a paid key. The run does not start on the free tier.
@@ -158,3 +177,4 @@ call, every changed wording, every route difference.
 3. The paid key: the owner creates it, puts it in the environment of the run (`GEMINI_API_KEY`), and starts the run; the
    assistant never handles or stores the key.
 4. Audio source: local MeloTTS Korean (proposed, free, clean) or the owner's own recording of the 20 sentences.
+5. Whether `gemini-4-live` may replace `gemini-live-1` if step 0 shows it unreachable (proposed: yes, same price; then ADR 0015 and decision S2S-D1 get a dated note, not a rewrite).
