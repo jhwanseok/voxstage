@@ -43,8 +43,8 @@ keypad digits reached only the engine, one `ask_engine` call per spoken turn, no
 | faq | `20261225-164636` | 0.52 | 2.30 | - | 1 / 1 | 0 | 0.008 |
 | hand-off | `20261225-164655` | 0.52 | 2.02 | - | 1 / 1 | 0 | 0.007 |
 
-- **From the end of the speech, the first audio took about 2.0 to 2.3 s**, longer than S2S-1's 1.66 s median on the same definition of "end of speech plus
-  file silence". The difference was not isolated (this run's figure comes from a volume threshold on the incoming chunks, S2S-1's from the known file
+- **From the end of the speech, the first audio took about 2.0 to 2.3 s**, longer than S2S-1's 1.66 s median, which also counted from the end of the speech.
+  The difference was not isolated (this run's figure comes from a volume threshold on the incoming chunks, S2S-1's from the known file
   length; the session also carries the greeting turn and the S2S-2 instruction). The 1.5 s target is missed. Ways to shorten it (voice activity
   settings) were not tried.
 - Keypad answers, which the backend sends as text, started in about 0.45 to 0.65 s.
