@@ -1,0 +1,14 @@
+# Settings of the S2S-2 call (decisions S2S-D11 to S2S-D13). Nothing here is a secret; the key is only in the environment.
+model: gemini-live-1
+language_code: ko-KR
+voice: ""                  # empty: the vendor's default voice. A prebuilt voice name goes here later (no code change).
+function_behavior: BLOCKING   # S2S-1 chose BLOCKING (decision S2S-D11)
+cap_usd: 3.0               # everything S2S-2 spends, counted in code across restarts, apart from S2S-1's spend
+near_cap_fraction: 0.85    # above this share of the cap the call is told so and ended
+text_method: realtime     # how the engine's keypad answers and the greeting reach the model: realtime | content
+max_call_minutes: 14       # the vendor limits an audio-only session to 15 minutes
+greeting: "안녕하세요, 가상 은행 상담 창구입니다. 무엇을 도와드릴까요?"
+announce_near_cap: "사용 한도에 가까워져 통화를 마칩니다. 이용해 주셔서 감사합니다."
+announce_time_limit: "통화 가능 시간이 다 되어 통화를 마칩니다. 이용해 주셔서 감사합니다."
+# The fake bank the engine uses. These are virtual test values shown on the page, not real ones.
+demo_customer: {account_last4: "4821", pin: "2468"}

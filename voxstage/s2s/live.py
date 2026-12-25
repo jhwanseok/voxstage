@@ -1,7 +1,7 @@
 """The Live session port used by the S2S-1 runner, with a scripted fake and the Gemini adapter.
 
 Events a session yields (`LiveEvent.kind`): `tool_call` (id, name, args), `input_text`, `output_text`, `audio`
-(bytes), `usage` (prompt, response), `turn_complete`. The runner needs nothing else.
+(bytes), `usage` (prompt, response), `turn_complete`, `interrupted` (the customer spoke over the model). The runner needs nothing else.
 The Gemini adapter imports `google-genai` only when used, reads the key from the environment and never prints it.
 """
 
@@ -57,6 +57,8 @@ def scrub(message: str) -> str:
 class LiveSession:
     async def send_audio(self, pcm: bytes) -> None: ...
     async def send_tool_response(self, call_id: str, name: str, reply: str) -> None: ...
+    async def send_text(self, text: str, method: str = "realtime") -> None:
+        """Text the model should speak (the engine's answer to a keypad press, the greeting). `method`: realtime | content."""
     def events(self) -> AsyncIterator[LiveEvent]: ...
     async def close(self) -> None: ...
 
@@ -82,6 +84,7 @@ class FakeLive(LiveSession):
         self._replies: list = []
         self._expected = len(script.get("calls", [])) + (1 if script.get("late_call") else 0)
         self.sent_audio_bytes = 0
+        self.sent_texts: list = []
         self.closed = False
 
     async def send_audio(self, pcm: bytes) -> None:
@@ -92,6 +95,22 @@ class FakeLive(LiveSession):
         if self._silent >= self.silence_chunks and not self._started:
             self._started = True
             await self._start()
+
+    async def send_text(self, text: str, method: str = "realtime") -> None:
+        self.sent_texts.append((method, text))
+        if self.script.get("fail"):
+            await self._q.put(RuntimeError(self.script["fail"]))
+            return
+        if self.script.get("text_calls"):          # a model that wrongly calls ask_engine for a text it should only speak
+            await self._q.put(LiveEvent("tool_call", call_id=f"t{len(self.sent_texts)}", name="ask_engine",
+                                        args={"utterance": text}))
+            return
+        spoken = text.split("] ", 1)[-1] if text.startswith("[") else text
+        await self._speak(self.script["text_speak"] if self.script.get("text_speak") is not None else spoken)
+
+    async def interrupt(self) -> None:
+        """Scripted barge-in: the model reports that the customer spoke over it."""
+        await self._q.put(LiveEvent("interrupted"))
 
     async def _start(self) -> None:
         if self.script.get("fail"):
@@ -145,7 +164,8 @@ class GeminiLive(LiveSession):
         self._s, self._cm = session, cm
 
     @classmethod
-    async def open(cls, model: str, system: str, blocking: bool, language_code: Optional[str]) -> "GeminiLive":
+    async def open(cls, model: str, system: str, blocking: bool, language_code: Optional[str],
+                   voice: Optional[str] = None) -> "GeminiLive":
         if not os.environ.get(KEY_ENV):
             raise RuntimeError(f"{KEY_ENV} is not set")
         decl = {"name": "ask_engine",
@@ -157,14 +177,25 @@ class GeminiLive(LiveSession):
         config = {"response_modalities": ["AUDIO"], "system_instruction": system,
                   "tools": [{"function_declarations": [decl]}],
                   "input_audio_transcription": {}, "output_audio_transcription": {}}
+        speech = {}
         if language_code:
-            config["speech_config"] = {"language_code": language_code}
+            speech["language_code"] = language_code
+        if voice:                       # a setting (data/s2s/s2s2.yaml); empty means the vendor's default voice
+            speech["voice_config"] = {"prebuilt_voice_config": {"voice_name": voice}}
+        if speech:
+            config["speech_config"] = speech
         cm = get_client().aio.live.connect(model=model, config=config)
         session = await cm.__aenter__()
         return cls(session, cm)
 
     async def send_audio(self, pcm: bytes) -> None:
         await self._s.send_realtime_input(audio={"data": pcm, "mime_type": "audio/pcm;rate=16000"})
+
+    async def send_text(self, text: str, method: str = "realtime") -> None:
+        if method == "content":
+            await self._s.send_client_content(turns={"role": "user", "parts": [{"text": text}]}, turn_complete=True)
+        else:
+            await self._s.send_realtime_input(text=text)
 
     async def send_tool_response(self, call_id: str, name: str, reply: str) -> None:
         await self._s.send_tool_response(function_responses=[{"id": call_id, "name": name, "response": {"reply": reply}}])
@@ -188,6 +219,8 @@ class GeminiLive(LiveSession):
                         for p in c.model_turn.parts or []:
                             if p.inline_data and p.inline_data.data:
                                 yield LiveEvent("audio", data=p.inline_data.data)
+                    if getattr(c, "interrupted", False):
+                        yield LiveEvent("interrupted")
                     if c.turn_complete:
                         yield LiveEvent("turn_complete")
 

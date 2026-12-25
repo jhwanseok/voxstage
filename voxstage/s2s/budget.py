@@ -78,7 +78,7 @@ class Budget:
             raise BudgetExceeded(f"next trial may cost {est:.4f} USD; spent {self.spent():.4f} of {self.cap:.2f} USD")
         old = self.data["trials"].get(trial_id)
         prior = (old["cost"] + old.get("prior", 0.0)) if old else 0.0
-        self.data["trials"][trial_id] = {"status": "started", "cost": est, "prior": prior}
+        self.data["trials"][trial_id] = {"status": "started", "cost": est, "prior": prior, "reserved": est}
         self._save()
         return est
 
@@ -86,6 +86,13 @@ class Budget:
         t = self.data["trials"][trial_id]
         self.data["trials"][trial_id] = {"status": "error" if error else "done", "cost": float(cost),
                                          "prior": t.get("prior", 0.0)}
+        self._save()
+
+    def touch(self, trial_id: str, cost: float) -> None:
+        """Write the running cost of a call that has not finished (a long browser call), so a crash does not lose it.
+        Never below the reservation: the figure only errs high until `finish` sets the measured cost."""
+        t = self.data["trials"][trial_id]
+        t["cost"] = max(float(cost), t.get("reserved", 0.0))
         self._save()
 
     def _save(self) -> None:
