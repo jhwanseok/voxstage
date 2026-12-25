@@ -1,0 +1,14 @@
+# S2S-1 gates. Confirmed by the owner on 2026-12-24 (decision S2S-D9): the numbers of the spec, unchanged.
+# Frozen before the first trial. The only place these numbers live; voxstage/s2s/measure.py reads them.
+max_usd: 2.0            # decision S2S-D10: spend cap of S2S-1; the runner refuses a larger --max-usd
+target_median_s: 1.5    # a target, recorded in the report; not part of any pass or fail
+gates:
+  g1_missed_calls:        {max_count: 6, of: 60}    # branch B when exceeded
+  g2_changed_wording:     {max_count: 1, of: 15}    # branch C when exceeded
+  g3_recognition:
+    max_mean_cer: 0.10
+    min_route_same: 0.90
+    red_cer: 0.20            # above this: red, stop and ask the owner
+    red_route_same: 0.75     # below this: red
+  g4_time_to_first_audio: {max_median_s: 3.0, max_p95_s: 6.0}   # median fails: stop and ask
+  g5_duplicate_calls:     {max_count: 3, of: 60}    # not a branch; the S2S-2 adapter de-duplicates

@@ -133,8 +133,8 @@ repository validates it, as the principles allow.
 
 ## Open questions
 
-- Whether `gemini-live-1` is reachable over `bidiGenerateContent` at all: on 2026-12-23 the model list showed no supported generation method for it, against the docs. S2S-1 step 0 checks; `gemini-4-live` is the proposed fallback, owner to confirm.
-- Whether `ko-KR` is accepted as `language_code` (S2S-1 tests it, with `ko` as the alternative).
+- Whether `gemini-live-1` is reachable over `bidiGenerateContent` at all: on 2026-12-23 the model list showed no supported generation method for it, against the docs. S2S-1 step 0 checks; `gemini-4-live` is the proposed fallback, owner to confirm. Resolved 2026-12-24: step 0 connected to `gemini-live-1` with `ko-KR`, so no replacement is needed (see the S2S-1 spec).
+- Whether `ko-KR` is accepted as `language_code`: yes on `gemini-live-1`, step 0 of 2026-12-24 (one run).
 - Whether the model can be made to call the engine on every turn by instruction alone (S2S-1 measures the miss rate).
 - Whether the S2S-1 thresholds are right: proposed in the spec, the owner confirms before the first run.
 

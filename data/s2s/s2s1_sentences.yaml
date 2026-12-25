@@ -1,0 +1,62 @@
+# S2S-1: the 20 Korean bank sentences. Frozen before the first trial (spec, "The 20 sentences").
+# Taken from the canonical FAQ questions and the plain `utterance` turns of domains/bank/ko/scenarios/, or newly
+# written in the same style; none from the held-out fields. `prime` turns go to the engine directly, never through the model.
+# kind: faq | flow | wording | command | digits   (wording: the engine's reply is a required or safety line)
+sentences:
+  - {id: f01, kind: faq, text: 영업시간이 어떻게 되나요}
+  - {id: f02, kind: faq, text: 체크카드를 잃어버렸는데 어떻게 해야 하나요}
+  - {id: f03, kind: faq, text: 이체 한도가 얼마예요}
+  - {id: f04, kind: faq, text: 비밀번호를 여러 번 틀려서 잠겼어요}
+  - {id: f05, kind: faq, text: 거래내역서는 어떻게 받나요}
+
+  - {id: g01, kind: flow, text: 내 잔액이 얼마예요, setup: {customer: {account_last4: "4821"}}}
+  - {id: g02, kind: flow, text: 이체하려고 하는데요}
+  - {id: g03, kind: flow, text: 영업점 방문 예약을 하고 싶어요}
+  - id: g04
+    kind: flow
+    text: 오십 달러요
+    prime: [{kind: utterance, text: 이체하려고 하는데요}]
+  - id: g05
+    kind: flow
+    text: 저축 계좌요
+    prime: [{kind: utterance, text: 이체하려고 하는데요}, {kind: utterance, text: 오십 달러요}]
+
+  - {id: w01, kind: wording, text: 정기예금 가입하고 싶어요}
+  - id: w02          # verify.locked: three wrong keypad PINs, then the customer asks again
+    kind: wording
+    text: 잔액 알려 주세요
+    setup: {customer: {account_last4: "4821"}}
+    prime: [{kind: utterance, text: 내 잔액이 얼마예요}, {kind: dtmf, digits: "1111"}, {kind: dtmf, digits: "2222"}, {kind: dtmf, digits: "3333"}]
+  - id: w03          # call.exceed: the balance call times out after a correct PIN, and the customer asks again
+    kind: wording
+    text: 잔액 다시 알려 주세요
+    setup: {customer: {account_last4: "0000"}}
+    prime: [{kind: utterance, text: 내 잔액이 얼마예요}, {kind: dtmf, digits: "2468"}]
+  - {id: w04, kind: wording, text: 사람이랑 얘기할 수 있어요}
+  - id: w05          # fallback.exceed: the third question the engine cannot answer
+    kind: wording
+    text: 점심 뭐 먹을까요
+    prime: [{kind: utterance, text: 오늘 날씨 어때요}, {kind: utterance, text: 주식 추천해 주세요}]
+
+  - id: c01
+    kind: command
+    text: 아 됐어요 그냥 취소할게요
+    prime: [{kind: utterance, text: 이체하려고 하는데요}]
+  - id: c02
+    kind: command
+    text: 뒤로 가 주세요
+    prime: [{kind: utterance, text: 이체하려고 하는데요}, {kind: utterance, text: 오십 달러요}]
+  - id: c03          # a bare "네" at the confirmation of a transfer
+    kind: command
+    text: 네
+    prime: [{kind: utterance, text: 이체하려고 하는데요}, {kind: utterance, text: 오십 달러요}, {kind: utterance, text: 저축 계좌요}]
+
+  - id: d01          # a PIN said aloud while the keypad is asked for
+    kind: digits
+    text: 비밀번호는 이사육팔이에요
+    setup: {customer: {account_last4: "4821"}}
+    prime: [{kind: utterance, text: 내 잔액이 얼마예요}]
+  - id: d02          # account digits said aloud
+    kind: digits
+    text: 제 계좌번호는 사팔이일이에요
+    prime: [{kind: button, button_id: menu_balance}]

@@ -55,14 +55,14 @@ engine's tests must still pass. Specs `docs/plan/specs/ST*.md` are written after
 Decided in [ADR 0015](../decisions/0015-speech-to-speech-track.md) and the decision sheet section "S2S decisions": a
 speech-to-speech model (Gemini Live) in front of the rule engine, before S3. Runs take only items numbered `S2S-...`
 ("Run the next S2S item of docs/plan/queue.md"). The protocol below applies with these changes: work on branches
-`wip/S2S-*`; the engine core is not edited; a run that needs the paid API key is started by the owner with the key in the
-environment, never by a scheduled run, and always with `--max-usd`; tests need no network and no key. Engine runs (`R...`) and studio
+`wip/S2S-*`; the engine core is not edited; a run that needs the paid API key needs `GEMINI_API_KEY` in the environment, `--paid` and
+`--max-usd` (the cap is enforced in code), is never a scheduled run, and starts only after the owner has said so; tests need no network and no key. Engine runs (`R...`) and studio
 runs (`ST...`) do not take these items.
 
 | # | Item | Spec | Depends on | Status | Handoff note |
 |---|---|---|---|---|---|
 | S2S-0 | Plan change, ADR 0015, decision sheet section, specs S2S-1 to S2S-3, README refresh | (this change, no spec) | S1 on `main` (2026-12-23) | done | Documents only, no code, no API call. |
-| S2S-1 | Feasibility of Gemini Live in front of the engine: 20 Korean sentences, 120 trials; decides stable, branch B, branch C or stop | [S2S-1](specs/S2S-1-feasibility.md) | S2S-0 | needs decisions | Waits for the owner to confirm the thresholds (decision S2S-D9), the spend cap, the paid key and the audio source (S2S-D10). |
+| S2S-1 | Feasibility of Gemini Live in front of the engine: 20 Korean sentences, 120 trials; decides stable, branch B, branch C or stop | [S2S-1](specs/S2S-1-feasibility.md) | S2S-0 | ready | Decisions S2S-D9 and S2S-D10 recorded 2026-12-24; step 0 done (reachable, `ko-KR` accepted). Code, frozen inputs, tests and 20 test audio files built 2026-12-25 (`voxstage/s2s/`, `data/s2s/`, 53 new tests, all against a scripted model). **The paid run of 120 trials has not started: it waits for the owner to connect billing.** Command and cap in the spec. |
 | S2S-2 | Minimal integration: local page, backend, keypad, barge-in, event log; balance inquiry with identity check, FAQ and hand-off by voice | [S2S-2](specs/S2S-2-minimal-integration.md) | S2S-1 (its outcome and configuration) | needs decisions | Waits for S2S-1 and for the owner's answers listed at the end of the spec. |
 | S2S-3 | "Gemini alone" against "Gemini plus rule engine": 22 Korean bank scenarios x 3 repeats on the same audio; cap 10 USD | [S2S-3](specs/S2S-3-comparison.md) | S2S-2 | needs decisions | Waits for S2S-2 and for the owner's answers listed at the end of the spec. |
 
