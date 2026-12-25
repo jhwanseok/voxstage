@@ -1,0 +1,14 @@
+# The three target scenarios of S2S-2, played through the same call path the browser uses (no microphone).
+# `say` is a sentence made with the Windows voice (16 kHz mono, git-ignored under data/s2s/s2s2_audio/); `key` is the keypad
+# (it goes to the engine, never to the model); the customer waits for the bot to finish before the next step.
+sentences:
+  - {id: r_balance, text: "내 잔액이 얼마예요"}
+  - {id: r_faq, text: "영업시간이 어떻게 되나요"}
+  - {id: r_handoff, text: "상담원 연결해 주세요"}
+scenarios:
+  - id: balance            # the identity check by keypad, then the balance
+    steps: [{say: r_balance}, {key: "4821"}, {key: "2468"}]
+  - id: faq
+    steps: [{say: r_faq}]
+  - id: handoff
+    steps: [{say: r_handoff}]

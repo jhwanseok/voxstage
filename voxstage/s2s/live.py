@@ -48,6 +48,16 @@ class LiveEvent:
     response: int = 0
 
 
+def declarations(blocking: bool) -> list:
+    """The functions the model may call: `ask_engine` and nothing else (no tool touches the fake API or the keypad)."""
+    decl = {"name": "ask_engine",
+            "description": "고객의 말을 규칙 엔진에 전달하고 엔진이 정한 답변 문장을 받는다.",
+            "parameters": {"type": "OBJECT", "properties": {"utterance": {"type": "STRING"}}, "required": ["utterance"]}}
+    if blocking:
+        decl["behavior"] = "BLOCKING"
+    return [decl]
+
+
 def scrub(message: str) -> str:
     """Remove the key value from any text before it is stored or shown."""
     key = os.environ.get(KEY_ENV)
@@ -131,6 +141,8 @@ class FakeLive(LiveSession):
         if self.script.get("delay_s"):
             await asyncio.sleep(self.script["delay_s"])
         await self._q.put(LiveEvent("audio", data=b"\x01\x00" * 2400))
+        if self.script.get("barge_in") and self._replies:    # the customer speaks over the answer to a function call
+            await self._q.put(LiveEvent("interrupted"))
         await self._q.put(LiveEvent("output_text", text=text))
         for prompt, response in self.script.get("usage_messages",
                                                 [(self.script.get("prompt_tokens", 500), self.script.get("response_tokens", 100))]):
@@ -168,14 +180,8 @@ class GeminiLive(LiveSession):
                    voice: Optional[str] = None) -> "GeminiLive":
         if not os.environ.get(KEY_ENV):
             raise RuntimeError(f"{KEY_ENV} is not set")
-        decl = {"name": "ask_engine",
-                "description": "고객의 말을 규칙 엔진에 전달하고 엔진이 정한 답변 문장을 받는다.",
-                "parameters": {"type": "OBJECT", "properties": {"utterance": {"type": "STRING"}},
-                               "required": ["utterance"]}}
-        if blocking:
-            decl["behavior"] = "BLOCKING"
         config = {"response_modalities": ["AUDIO"], "system_instruction": system,
-                  "tools": [{"function_declarations": [decl]}],
+                  "tools": [{"function_declarations": declarations(blocking)}],
                   "input_audio_transcription": {}, "output_audio_transcription": {}}
         speech = {}
         if language_code:

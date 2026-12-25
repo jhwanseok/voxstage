@@ -236,3 +236,4 @@ studio/frontend/playwright-report/
 
 # S2S-1 synthetic test audio (generated locally by voxstage.s2s.make_probe_audio)
 data/s2s/s2s1_audio/
+data/s2s/s2s2_audio/
