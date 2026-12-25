@@ -123,8 +123,12 @@ repository validates it, as the principles allow.
   repeated. S2S-2 tests this; S2S-3 measures it.
 - Function calls are asynchronous by default: a reply the engine has produced may be spoken late, or not at all. S2S-1
   records which declaration (`NON_BLOCKING` or `BLOCKING`) is used and what it does to latency.
-- The free tier is not enough for a run of this size and uses submitted content for product improvement; only synthetic
-  text and synthetic audio are ever sent. Paid runs need a key held by the backend, never committed.
+- The free tier is not enough for a run of this size and uses submitted content for product improvement. Paid runs need a
+  key held by the backend, never committed. In S2S-1 only synthetic text and synthetic audio were sent. **Updated
+  2026-12-25:** in S2S-2 the owner makes test calls with their own voice from the browser, so **that voice is sent to Gemini
+  on the paid tier** (which, per the pricing page, is not used to improve the vendor's products); the call is also recorded
+  on this PC (decision S2S-D13). The page tells the caller not to say a real password, account number or personal data, the
+  keypad digits are not sent to the model, recorded or logged, and the data behind the bot is virtual bank data only.
 - [0002](0002-dialogue-manager-contract.md) stays valid: `reply` is a complete string. The streaming interface still
   waits for S5; the model's own streaming of audio is outside the contract.
 - The stage ladder in the principles (S1 to S5) is no longer the only axis: the S2S track sits beside it. The principles

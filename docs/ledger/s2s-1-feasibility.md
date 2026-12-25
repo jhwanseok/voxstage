@@ -40,6 +40,8 @@ Trailing silence of the 20 audio files: 0.74 to 0.76 s (samples at or below 2 pe
 - Timed out: none; called but no audio: none
 - Errors (final record): none
 
+Note added 2026-12-25 after checking the originals: the different routes of `d02` are not a recognition failure. The engine asked again for `사팔이일` (the digits spelled in words) and understood `4821`; the gate counts the difference in route as it was defined, and it was not changed.
+
 ## Measurement environment (our own loop, not the model)
 
 `max_loop_stall_s` is the longest time our own event loop stood still between the start of the connection and the end of the trial. A trial above 0.25 s is listed here as a measurement-environment problem: its timings (connection, first audio, time out) may be ours. No gate number or rule uses this figure.

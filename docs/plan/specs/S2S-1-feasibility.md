@@ -323,6 +323,7 @@ Things the owner should read before confirming:
 - All route differences and all CER above 0 are the same 5 sentences in every repeat: numerals written as digits (`50달러요` for
   `오십 달러요`, `2468` for `이사육팔`, `4821` for `사팔이일`), plus `알됐어요` for `아 됐어요`. The 3 different routes per configuration are
   `d02` (account digits said aloud, argument `4821`), which the model turned into digits. The CER normalisation was not changed.
+- The 3 different routes of `d02` are not a recognition failure (checked 2026-12-25 against the originals): the engine asked again for `사팔이일` (digits spelled in words) and understood `4821`. Counting them against G3's same-route rate is a property of how the gate compares routes, which was not changed.
 - One reply was changed in a non-wording sentence: `c03-N-1` said `보낸 냈습니다` for `보냈습니다`; no spoken reply was cut short in any trial.
 - `usage_metadata` is per message, not cumulative: B has one message per trial (mean 641 / 146 tokens), N has two (mean 608 / 143 in
   total), and the second message of N is at least as large as the first in all 60 trials. Summing is right and is what the cost uses.
