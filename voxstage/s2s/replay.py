@@ -90,7 +90,7 @@ async def drive(channel: ReplayChannel, steps: list, pcm: dict, get_session, pac
             await asyncio.sleep(0.05)
         return False
 
-    await wait_bot(-1, -1)          # the greeting
+    await wait_bot(0, 0)            # the greeting: the first bot turn must have produced audio and finished playing
     for step in steps:
         if s.end_event.is_set():
             break

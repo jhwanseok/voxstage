@@ -61,7 +61,7 @@ engine's reply to the model as text and the model speaks it unchanged.**
 - Bot audio that was cut by barge-in and so never played is left out of `call.wav` and `bot.wav`, and the event says how much was dropped.
 - A call that ends abnormally still leaves a playable recording: WAV headers are rewritten on each flush, not only at the end.
 - The page lists recent calls and plays them (127.0.0.1 only, the file name checked against the call folder, no path parts).
-- Keypad digits are in no file: not in the audio (the on-screen key tones are made in the page and never enter the microphone path),
+- Keypad digits are in no file: not in the audio (the page makes no key sound at all, so there is nothing for the microphone to pick up),
   not in the transcript, not in the events (digits are replaced by a count of keys).
 - Recordings are kept on this PC only, are ignored by git, and nothing deletes them.
 - The page shows "녹음 중" and the instruction not to say a real password, account number or personal data.

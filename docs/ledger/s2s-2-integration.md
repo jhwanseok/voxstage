@@ -1,4 +1,4 @@
-# S2S-2 integration report (in progress)
+# S2S-2 integration report (in progress: the owner's own calls are not done)
 
 ## 1. Speaking the engine's answer to a keypad press (speech test, 2026-12-25)
 
@@ -30,3 +30,31 @@ Two documented ways of sending text were tried (`send_realtime_input(text=...)` 
   not show stability; the replays (3 scenarios) and the owner's calls add to it.
 - Time to first audio for these text replies, 0.45 s, is about half of S2S-1's 0.91 s (which included the function-call round
   trip), and counts from the moment the text is sent, not from the end of the customer's speech.
+
+## 2. Scripted calls through the browser's path (2026-12-25, paid)
+
+`python -m voxstage.s2s.replay`: the three target scenarios with a Windows-voice customer, recorded and logged like a browser call. All three ended as
+intended: the greeting, the replies and the hand-off were spoken in the engine's wording (read from the output transcription, nobody listened), the
+keypad digits reached only the engine, one `ask_engine` call per spoken turn, no interruption.
+
+| Scenario | Recording folder under `runs/s2s/` | First audio after: greeting text (s) | end of speech (s) | keypad text (s) | model calls / delivered | interruptions | cost (USD) |
+|---|---|---|---|---|---|---|---|
+| balance (keypad) | `20261225-164613` | 0.69 | 2.19 | 0.47, 0.44 | 1 / 1 | 0 | 0.014 |
+| faq | `20261225-164636` | 0.52 | 2.30 | - | 1 / 1 | 0 | 0.008 |
+| hand-off | `20261225-164655` | 0.52 | 2.02 | - | 1 / 1 | 0 | 0.007 |
+
+- **From the end of the speech, the first audio took about 2.0 to 2.3 s**, longer than S2S-1's 1.66 s median on the same definition of "end of speech plus
+  file silence". The difference was not isolated (this run's figure comes from a volume threshold on the incoming chunks, S2S-1's from the known file
+  length; the session also carries the greeting turn and the S2S-2 instruction). The 1.5 s target is missed. Ways to shorten it (voice activity
+  settings) were not tried.
+- Keypad answers, which the backend sends as text, started in about 0.45 to 0.65 s.
+- A first run (folders `20261225-164345`, `-164404`, `-164417`) is not in the table: the replay script sent the customer's audio without waiting for the
+  greeting, so two calls have no greeting and one records a barge-in over it. The script was fixed and the three scenarios rerun.
+- Barge-in was checked only against the scripted model (unit tests); with the real model it is the owner's check.
+- Cost of everything so far in S2S-2: 0.072 USD of the 3 USD cap.
+
+## 3. Not done
+
+- The owner's own browser calls (balance with keypad, FAQ, hand-off by voice, one barge-in). The assistant cannot use a microphone, so the page's
+  microphone path (echo cancellation, AudioWorklet) has not run with real speech; the page loads, lists recordings and plays them.
+
