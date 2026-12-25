@@ -302,3 +302,29 @@ and the outcome rule are as they were. The report adds, next to G4, the time to 
 states the 1.5 s target both ways (last chunk sent, end of speech). The 14 trials of the first run (`runs/s2s1/`) have the same
 offset and are not used.
 
+## Result of the full run (2026-12-25, `runs/s2s1-r2`, all 120 trials, no errors, no time-outs)
+
+Report: [s2s-1-feasibility](../../ledger/s2s-1-feasibility.md). Cost 0.433 USD for this run, 0.466 USD with the first, stopped run (cap 2 USD).
+By the written rules the outcome is **stable** (configurations N and B both pass every gate). The medians are identical (0.906 s), so the rule's choice of N
+is a tie broken by order, not by evidence; the configurations are equivalent on this sample (B has the lower p95, 1.16 s against 1.27 s). No gate number, sentence or prompt was changed after seeing results.
+
+| | N | B |
+|---|---|---|
+| G1 missed calls | 0 of 60 | 0 of 60 |
+| G2 changed wording | 0 of 15 | 0 of 15 |
+| G3 mean CER / same route | 0.057 / 57 of 60 | 0.057 / 57 of 60 |
+| G4 first audio p50 / p95 / max, from the last chunk sent | 0.91 / 1.27 / 1.45 s | 0.91 / 1.16 / 1.30 s |
+| Same, from the end of the speech (adds 0.75 s) | 1.66 / 2.02 / 2.20 s | 1.66 / 1.91 / 2.04 s |
+| G5 duplicate calls | 0 of 60 | 0 of 60 |
+
+Things the owner should read before confirming:
+- The 1.5 s target is met only on the definition that starts at the last chunk sent; from the end of the speech both configurations miss it
+  by about 0.15 s at the median. G4 itself (3.0 s median, 6.0 s p95) passes either way.
+- All route differences and all CER above 0 are the same 5 sentences in every repeat: numerals written as digits (`50달러요` for
+  `오십 달러요`, `2468` for `이사육팔`, `4821` for `사팔이일`), plus `알됐어요` for `아 됐어요`. The 3 different routes per configuration are
+  `d02` (account digits said aloud, argument `4821`), which the model turned into digits. The CER normalisation was not changed.
+- One reply was changed in a non-wording sentence: `c03-N-1` said `보낸 냈습니다` for `보냈습니다`; no spoken reply was cut short in any trial.
+- `usage_metadata` is per message, not cumulative: B has one message per trial (mean 641 / 146 tokens), N has two (mean 608 / 143 in
+  total), and the second message of N is at least as large as the first in all 60 trials. Summing is right and is what the cost uses.
+- Not measured and so not claimed: other voices, noise, barge-in, long dialogues, the output audio quality (nobody listened to it).
+
