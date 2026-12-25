@@ -528,3 +528,75 @@ class TestLoopStalls(unittest.TestCase):
         again = Budget(os.path.join(new, "budget.json"), 2.0)                 # carried amount is stored: a resume needs no flag
         self.assertEqual(again.spent(), nb.spent())
         self.assertEqual(fz.main(["run", "--fake", "--run-dir", new, "--max-usd", "0.5", "--carry-spent-from", old]), 3)
+
+
+class TestSpeechEnd(unittest.TestCase):
+    """ttfa_s runs from the last chunk sent; the files end in about 0.75 s of silence. The report shows both, gates unchanged."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.tmp = self._d.name
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    @staticmethod
+    def clip(speech_n, silence_n, loud=10000, quiet=100):
+        import struct
+        return struct.pack(f"<{speech_n + silence_n}h", *([loud] * speech_n + [quiet] * silence_n))
+
+    def test_trailing_silence_uses_two_percent_of_the_peak(self):
+        self.assertAlmostEqual(fz.trailing_silence_s(self.clip(8000, 12000)), 12000 / 16000, places=4)   # 0.75 s
+        self.assertEqual(fz.trailing_silence_s(self.clip(1600, 0)), 0.0)
+        # a tail just above 2 percent of the peak is speech, just below is silence
+        import struct
+        loud_tail = struct.pack("<3h", 10000, 250, 250)
+        self.assertEqual(fz.trailing_silence_s(loud_tail), 0.0)
+        quiet_tail = struct.pack("<3h", 10000, 150, 150)
+        self.assertAlmostEqual(fz.trailing_silence_s(quiet_tail), 2 / 16000, places=6)
+        self.assertEqual(fz.trailing_silence_s(b""), 0.0)
+
+    def test_the_real_test_files_end_in_about_three_quarters_of_a_second(self):
+        d = os.path.join(ROOT, "data", "s2s", "s2s1_audio")
+        if not os.path.isdir(d):
+            self.skipTest("test audio not generated on this machine")
+        for s in SENTENCES:
+            t = fz.trailing_silence_s(fz.read_wav(os.path.join(d, f"{s['id']}.wav")))
+            self.assertTrue(0.5 < t < 1.0, (s["id"], t))
+
+    def _audio_dir(self, silence_n):
+        for s in SENTENCES:
+            with wave.open(os.path.join(self.tmp, f"{s['id']}.wav"), "wb") as w:
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+                w.writeframes(self.clip(1600, silence_n))
+        return self.tmp
+
+    def test_report_shows_both_times_and_keeps_the_gate_numbers(self):
+        d = self._audio_dir(12000)                                              # 0.75 s of silence everywhere
+        with tempfile.TemporaryDirectory() as run_dir:
+            def slowish(config, s, rep):
+                return {"calls": [s["text"]], "heard": s["text"], "delay_s": 0.0}
+            _, _, recs = run(run_dir, slowish)
+        for r in recs:
+            r["ttfa_s"] = 0.8                                                   # first audio 0.8 s after the last chunk
+        plain = fz.score_run(recs, SENTENCES, TH)
+        withsil = fz.score_run(recs, SENTENCES, TH, audio_dir=d)
+        self.assertEqual(plain["per_config"], withsil["per_config"])           # no gate, no outcome changed
+        self.assertEqual(plain["chosen"], withsil["chosen"])
+        for c in ("N", "B"):
+            se = withsil["speech_end"][c]
+            self.assertAlmostEqual(se["p50"], 0.8 + 0.75, places=3)
+            self.assertAlmostEqual(se["p95"], 1.55, places=3)
+            self.assertAlmostEqual(se["max"], 1.55, places=3)
+            self.assertTrue(withsil["per_config"][c]["g4"]["meets_target"])     # 0.8 s <= 1.5 s as defined
+            self.assertFalse(se["meets_target"])                                # 1.55 s > 1.5 s from the end of the speech
+        text = fz.render_report(withsil, recs, SENTENCES, TH, PRICES, {})
+        self.assertIn("counted from the end of the speech", text)
+        self.assertIn("last chunk sent: met; end of speech: not met", text)
+        self.assertIn("2 percent of each file's peak", text)
+        self.assertIn("0.80 /", text)                                           # the original row still there
+
+    def test_report_without_audio_files_has_no_speech_end_rows(self):
+        _, _, recs = run(self.tmp)
+        text = fz.render_report(fz.score_run(recs, SENTENCES, TH), recs, SENTENCES, TH, PRICES, {})
+        self.assertNotIn("end of the speech", text)

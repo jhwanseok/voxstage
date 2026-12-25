@@ -54,6 +54,13 @@ model is needed** and the run uses `gemini-live-1` with `ko-KR`. One run per set
 output audio was not listened to. Silence has to be sent after the speech, or the voice activity detection does not end the turn
 (the runner sends 2.5 s).
 
+**Correction found on 2026-12-25, before the paid run (by the orchestrator session, checked here):** all 20 Heami test files end with
+0.745 to 0.757 s of silence (samples at or below 2 percent of the file's peak), and the times above, like `ttfa_s` and `call_s` in
+every record, are counted from the last chunk sent. Counted from the moment the speech really ended they are about 0.75 s longer
+(for example 1.05 s to first audio becomes about 1.8 s). The step-0 sentence was made with the same voice, so its figures
+are short by about the same amount; its file was not measured here, so that part is an inference. Nothing in the table was changed.
+The report now shows both: see "Changes" at the end.
+
 The fallback that was proposed, kept for the record:
 
 - **Proposed fallback, owner to confirm: `gemini-4-live`.** Same audio price on the pricing page (0.005 USD per minute in,
@@ -283,4 +290,15 @@ Both are far below the 0.25 s limit; before the fix the same replay stalled up t
 happens before the first trial, outside the loop. The scripted model cannot show the SSL setup of a real client; that is now done
 once before the loop (`get_client()`; building the real client took 4.75 s on this PC, a second call 0 s), and a test checks that no client is built per session. Three workers are therefore
 kept as the recommended setting; if a real run still shows records above 0.25 s, the report lists them and one worker is the fallback.
+
+### Time to first audio counted from the end of the speech (found 2026-12-25, before the re-run)
+
+`ttfa_s` and `call_s` run from the last chunk of audio sent. Every one of the 20 files has 0.745 to 0.757 s of silence at its end
+(trailing samples at or below 2 percent of the file's peak), so the speaker had stopped about 0.75 s before the clock started, and the
+times are about 0.75 s too short against the moment the speech ended. This was found by the orchestrator session before the new
+run and was not in the first run's report. Nothing was re-defined: the audio files, the sentences, `ttfa_s`, G4 and its gate numbers
+and the outcome rule are as they were. The report adds, next to G4, the time to first audio counted from the end of the speech
+(`ttfa_s` plus the file's trailing silence, computed from the WAV with the 2 percent rule) as p50, p95 and max for the same trials, and
+states the 1.5 s target both ways (last chunk sent, end of speech). The 14 trials of the first run (`runs/s2s1/`) have the same
+offset and are not used.
 
