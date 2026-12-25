@@ -89,6 +89,24 @@ def read_wav(path: str) -> bytes:
         return w.readframes(w.getnframes())
 
 
+SILENCE_FRAC = 0.02        # trailing silence: samples below 2 percent of the file's peak amplitude
+
+
+def trailing_silence_s(pcm: bytes, frac: float = SILENCE_FRAC, rate: int = 16000) -> float:
+    """Length of the silence at the end of a 16-bit mono clip: everything after the last sample whose absolute value
+    exceeds `frac` of the clip's peak. `ttfa_s` is measured from the last chunk SENT, so with this much silence in the file the
+    speaker had already stopped that long before; add it to get the time from the end of the speech."""
+    import array
+    a = array.array("h")
+    a.frombytes(pcm[:len(pcm) // 2 * 2])
+    peak = max((abs(x) for x in a), default=0)
+    if not peak:
+        return len(a) / rate
+    limit = frac * peak
+    last = max((i for i in range(len(a) - 1, -1, -1) if abs(a[i]) > limit), default=-1)
+    return (len(a) - 1 - last) / rate
+
+
 def plan_trials(sentences: list, repeats: int = 3, configs=CONFIGS) -> list:
     """Deterministic order, configurations interleaved: the first configuration alternates with sentence and repeat."""
     out = []
@@ -321,7 +339,7 @@ def final_records(records: list):
 
 
 def score_trial(rec: dict, sentence: dict, route_of: Callable) -> dict:
-    out = {"trial_id": rec["trial_id"], "config": rec["config"], "kind": sentence["kind"], "error": rec["error"],
+    out = {"trial_id": rec["trial_id"], "sentence_id": rec["sentence_id"], "config": rec["config"], "kind": sentence["kind"], "error": rec["error"],
            "n_calls": rec["n_calls"], "ttfa_s": rec["ttfa_s"], "cost_usd": rec["cost_usd"],
            "timed_out": bool(rec.get("timed_out")), "silent": rec["n_calls"] > 0 and rec["ttfa_s"] is None,
            "reference": sentence["text"], "argument": rec["calls"][0]["utterance"] if rec["calls"] else None,
@@ -340,7 +358,19 @@ def score_trial(rec: dict, sentence: dict, route_of: Callable) -> dict:
     return out
 
 
-def score_run(records: list, sentences: list, thresholds: dict, domains_dir: str = DOMAINS) -> dict:
+def speech_end_summary(scored_trials: list, trail: dict, target_s: float) -> dict:
+    """Time to first audio counted from the end of the speech (ttfa_s + the file's trailing silence), for the same trials G4 uses
+    (valid, with a call, with a first audio). Shown next to G4; it changes no gate and no outcome."""
+    vals = [t["ttfa_s"] + trail[t["sentence_id"]] for t in scored_trials
+            if not t["error"] and t["n_calls"] > 0 and t["ttfa_s"] is not None and t["sentence_id"] in trail]
+    if not vals:
+        return {"n": 0}
+    p50 = measure.percentile(vals, 50)
+    return {"n": len(vals), "p50": p50, "p95": measure.percentile(vals, 95), "max": max(vals), "meets_target": p50 <= target_s}
+
+
+def score_run(records: list, sentences: list, thresholds: dict, domains_dir: str = DOMAINS,
+              audio_dir: Optional[str] = None) -> dict:
     by_id = {s["id"]: s for s in sentences}
     route_of = make_route_of(domains_dir)
     finals, superseded = final_records(records)
@@ -348,7 +378,12 @@ def score_run(records: list, sentences: list, thresholds: dict, domains_dir: str
     for r in finals:
         scored[r["config"]].append(score_trial(r, by_id[r["sentence_id"]], route_of))
     per = {c: measure.score_config(t, thresholds) for c, t in scored.items() if t}
-    return {"per_config": per, "chosen": measure.choose_configuration(per) if per else None,
+    trail = {}
+    if audio_dir:
+        trail = {s["id"]: trailing_silence_s(read_wav(os.path.join(audio_dir, f"{s['id']}.wav"))) for s in sentences
+                 if os.path.exists(os.path.join(audio_dir, f"{s['id']}.wav"))}
+    speech_end = {c: speech_end_summary(t, trail, thresholds["target_median_s"]) for c, t in scored.items() if t} if trail else {}
+    return {"per_config": per, "speech_end": speech_end, "trailing_silence": trail, "chosen": measure.choose_configuration(per) if per else None,
             "scored": scored, "superseded_errors": superseded, "attempts": len(records), "trials": len(finals)}
 
 
@@ -419,13 +454,31 @@ def render_report(result: dict, records: list, sentences: list, thresholds: dict
         ("G3 same engine route", lambda s: f"{s['g3']['route_same']} of {s['g3']['route_n']} ({_f(s['g3']['route_rate'],2)}), status {s['g3']['status']}"),
         ("Input transcription, mean CER", lambda s: _f(s['g3']['heard_mean_cer'], 3)),
         ("G4 time to first audio p50 / p95 / max (s)", lambda s: f"{_f(s['g4']['p50'])} / {_f(s['g4']['p95'])} / {_f(s['g4']['max'])} {'pass' if s['g4']['pass'] else 'FAIL'}; target 1.5 s {'met' if s['g4']['meets_target'] else 'not met'}"),
+        ("G4 counted from the end of the speech (adds the file's trailing silence): p50 / p95 / max (s)", None),
+        ("1.5 s target, both ways", None),
         ("G5 duplicate calls (limit 3 of 60)", lambda s: f"{s['g5']['count']} of {s['g5']['n']} {'pass' if s['g5']['pass'] else 'FAIL'}"),
         ("Timed out / called but no audio", lambda s: f"{len(s['warnings']['timed_out'])} / {len(s['warnings']['silent_after_call'])}"),
         ("Errors", lambda s: str(len(s['errors']))),
         ("Outcome", lambda s: s['outcome']),
     ]
+    se = result.get("speech_end") or {}
     for name, fn in rows:
-        L.append(f"| {name} | " + " | ".join(fn(pc[c]) for c in pc) + " |")
+        if fn is None and not se:
+            continue
+        if name.startswith("G4 counted"):
+            cells = [f"{_f(se[c].get('p50'))} / {_f(se[c].get('p95'))} / {_f(se[c].get('max'))}" if se.get(c, {}).get("n") else "-" for c in pc]
+        elif fn is None:
+            cells = [("last chunk sent: " + ("met" if pc[c]["g4"]["meets_target"] else "not met") + "; end of speech: "
+                      + ("met" if se.get(c, {}).get("meets_target") else "not met")) if se.get(c, {}).get("n") else "-" for c in pc]
+        else:
+            cells = [fn(pc[c]) for c in pc]
+        L.append(f"| {name} | " + " | ".join(cells) + " |")
+    if se:
+        tr = result["trailing_silence"]
+        L += ["", f"Trailing silence of the 20 audio files: {min(tr.values()):.2f} to {max(tr.values()):.2f} s (samples at or below "
+              f"{int(SILENCE_FRAC * 100)} percent of each file's peak amplitude). `ttfa_s` is measured from the last chunk sent, "
+              "so the time from the end of the speech is `ttfa_s` plus this silence. The gates (G4 included) use `ttfa_s` as defined, "
+              "unchanged; the extra row is for reading the 1.5 s target against the moment the speech really ended."]
     L += ["", "## Findings (trials listed)", ""]
     for c, s in pc.items():
         L.append(f"### Configuration {c}")
@@ -543,7 +596,7 @@ def main(argv=None) -> int:
 
     if a.command == "report":
         records = load_records(os.path.join(a.run_dir, "trials.jsonl"))
-        result = score_run(records, sentences, thresholds)
+        result = score_run(records, sentences, thresholds, audio_dir=a.audio_dir)
         text = render_report(result, records, sentences, thresholds, prices,
                              {"model": a.model, "language_code": a.language_code, "when": time.strftime("%Y-%m-%d")})
         if a.out:
