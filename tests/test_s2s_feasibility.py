@@ -203,7 +203,7 @@ class TestCli(unittest.TestCase):
     def test_refuses_without_a_cap_above_the_cap_or_a_key(self):
         env = {k: v for k, v in os.environ.items() if k != "GEMINI_API_KEY"}      # a real key must never reach a test
         with mock.patch.dict(os.environ, env, clear=True):
-            for argv in (["run", "--fake"], ["run", "--fake", "--max-usd", "3"], ["run", "--max-usd", "1"], ["run", "--max-usd", "1", "--paid"]):
+            for argv in (["run", "--fake"], ["run", "--fake", "--max-usd", "3"], ["run", "--max-usd", "1"], ):
                 with self.assertRaises(SystemExit) as cm, tempfile.TemporaryDirectory() as d:
                     fz.main(argv + ["--run-dir", d])
                 self.assertEqual(cm.exception.code, 2)
@@ -225,3 +225,128 @@ class TestCli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRegressions(unittest.TestCase):
+    """Defects found on 2026-12-25 before any paid run (items 1 to 5 of the review)."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.tmp = self._d.name
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    # 1. a trial that ended in an error is run again on resume, and nothing it cost is forgotten
+    def test_errored_trials_run_again_on_resume_and_the_sample_is_complete(self):
+        def broken(config, s, rep):
+            return {"fail": "RESOURCE_EXHAUSTED billing not connected"}
+        res, budget, recs = run(self.tmp, broken)
+        self.assertEqual(len(recs), 10)
+        self.assertEqual(len(budget.done_ids()), 0)                          # errors are not done
+        res2, budget2, recs2 = run(self.tmp)                                 # resume with a healthy model
+        self.assertEqual(res2["attempted"], 40)                              # all 40, not 30
+        finals, superseded = fz.final_records(recs2)
+        self.assertEqual(len(finals), 40)
+        self.assertEqual(len([r for r in finals if r["error"]]), 0)
+        self.assertEqual(len(superseded), 10)
+        result = fz.score_run(recs2, SENTENCES, TH)
+        self.assertEqual(sum(s["n_valid"] for s in result["per_config"].values()), 40)
+        self.assertEqual(len(result["superseded_errors"]), 10)
+        text = fz.render_report(result, recs2, SENTENCES, TH, PRICES, {"model": "m", "language_code": "x", "when": "t"})
+        self.assertIn("Earlier attempts that ended in an error", text)
+        self.assertIn("billing not connected", text)
+
+    def test_no_repeated_retry_inside_one_run(self):
+        calls = []
+        def counting(config, s, rep):
+            calls.append(s["id"])
+            return {"fail": "boom"}
+        run(self.tmp, counting)
+        self.assertEqual(len(calls), len(set(zip(calls, range(len(calls))))))   # one attempt per trial in this run
+        self.assertEqual(len(calls), 10)
+
+    def test_budget_keeps_the_earlier_reservation_and_error_cost(self):
+        b = Budget(os.path.join(self.tmp, "b.json"), 5.0)
+        b.reserve("a")                                  # crash after the reservation of 0.05
+        b2 = Budget(os.path.join(self.tmp, "b.json"), 5.0)
+        b2.reserve("a")
+        self.assertAlmostEqual(b2.spent(), 0.10)        # old and new, not the new one only
+        b2.finish("a", 0.004, error=True)
+        self.assertAlmostEqual(b2.spent(), 0.054)
+        self.assertNotIn("a", b2.done_ids())
+        b2.reserve("a"); b2.finish("a", 0.003)
+        self.assertAlmostEqual(b2.spent(), 0.054 + 0.003)
+        self.assertIn("a", b2.done_ids())
+
+    # 2. called, then silent: shown and warned, outcome rules untouched
+    def test_timeouts_and_silence_after_a_call_are_reported_without_changing_the_gates(self):
+        def script(config, s, rep):
+            sc = obedient(config, s, rep)
+            if s["id"] in ("f01", "f02", "g01"):
+                sc["no_audio"] = True
+            return sc
+        _, _, recs = run(self.tmp, script, timeout_s=0.3)
+        self.assertEqual(len([r for r in recs if r["timed_out"]]), 6)
+        result = fz.score_run(recs, SENTENCES, TH)
+        for c, s in result["per_config"].items():
+            self.assertEqual(len(s["warnings"]["timed_out"]), 3, c)
+            self.assertEqual(len(s["warnings"]["silent_after_call"]), 3, c)
+            self.assertEqual(s["outcome"], "stable")                          # D9 rules unchanged
+            self.assertEqual(s["g4"]["n"], 17)                                # they dropped out of G4
+        text = fz.render_report(result, recs, SENTENCES, TH, PRICES, {"model": "m", "language_code": "x", "when": "t"})
+        self.assertIn("WARNING: trials timed out or fell silent after a function call", text)
+        self.assertIn("f01-N-1", text)
+
+    def test_no_warning_when_nothing_timed_out(self):
+        _, _, recs = run(self.tmp, limit=6)
+        text = fz.render_report(fz.score_run(recs, SENTENCES, TH), recs, SENTENCES, TH, PRICES, {})
+        self.assertNotIn("WARNING", text)
+
+    # 3. several usage messages
+    def test_usage_messages_are_summed_and_kept(self):
+        def script(config, s, rep):
+            sc = obedient(config, s, rep)
+            sc["usage_messages"] = [(100000, 100000), (500, 100)]
+            return sc
+        _, _, recs = run(self.tmp, script, limit=2)
+        r = recs[0]
+        self.assertEqual(r["usage"], {"prompt": 100500, "response": 100100})
+        self.assertEqual(r["usage_messages"], [{"prompt": 100000, "response": 100000}, {"prompt": 500, "response": 100}])
+        self.assertGreater(r["cost_usd"], 1.0)                                # (100500 x 3 + 100100 x 12) / 1e6 = 1.5
+
+    # 4. the preflight stops a paid run before anything is recorded
+    def test_preflight_lists_problems_and_records_nothing(self):
+        with tempfile.TemporaryDirectory() as empty:
+            problems = fz.preflight(SENTENCES, empty, need_package=False)
+            self.assertEqual(len(problems), 20)
+            self.assertIn("make_probe_audio", problems[0])
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(any("GEMINI_API_KEY" in p for p in fz.preflight([], self.tmp)))
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "x"}), mock.patch.dict("sys.modules", {"google": None, "google.genai": None}):
+            self.assertTrue(any("google-genai" in p for p in fz.preflight([], self.tmp)))
+
+    def test_paid_run_with_a_problem_exits_without_a_record(self):
+        run_dir = os.path.join(self.tmp, "run")
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "x"}):
+            rc = fz.main(["run", "--paid", "--max-usd", "1", "--run-dir", run_dir, "--audio-dir", os.path.join(self.tmp, "none")])
+        self.assertEqual(rc, 3)
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "trials.jsonl")))
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "budget.json")))
+
+    # 5. numeral spelling is visible, the gates are not changed
+    def test_digits_for_words_show_up_with_both_texts(self):
+        def script(config, s, rep):
+            sc = obedient(config, s, rep)
+            if s["id"] == "g04":
+                sc["calls"] = ["50달러요"]                                      # said "오십 달러요"
+            return sc
+        _, _, recs = run(self.tmp, script)
+        result = fz.score_run(recs, SENTENCES, TH)
+        self.assertGreater(measure.cer("오십 달러요", "50달러요"), 0.3)         # the normalisation is unchanged
+        text = fz.render_report(result, recs, SENTENCES, TH, PRICES, {})
+        self.assertIn("Argument differs from the reference", text)
+        row = [l for l in text.splitlines() if l.startswith("| g04-N-1")][0]
+        self.assertIn("| yes |", row)
+        self.assertIn("오십 달러요", row)
+        self.assertIn("50달러요", row)

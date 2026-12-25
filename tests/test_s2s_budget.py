@@ -62,8 +62,8 @@ class TestBudget(unittest.TestCase):
         b2 = Budget(self.path, 1.0)
         self.assertNotIn("a", b2.done_ids())
         self.assertAlmostEqual(b2.spent(), 0.05)          # still counted at its reservation
-        b2.reserve("a")                                   # run again: the old reservation is replaced, not added
-        self.assertAlmostEqual(b2.spent(), 0.05)
+        b2.reserve("a")                                   # run again: the old reservation stays counted
+        self.assertAlmostEqual(b2.spent(), 0.10)
 
     def test_a_larger_stored_cap_does_not_win(self):
         Budget(self.path, 5.0).reserve("a")

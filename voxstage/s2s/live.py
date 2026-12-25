@@ -48,6 +48,7 @@ class FakeLive(LiveSession):
     script = {"calls": ["utterance text", ...] (what the model passes to ask_engine, one call each; [] = answers
               without a call), "speak": "what it says after the replies" or None (= say the engine's reply),
               "heard": input transcription, "delay_s": float, "fail": optional exception text,
+              "no_audio": True to stay silent after the reply, "usage_messages": [(prompt, response), ...],
               "late_call": an utterance passed to ask_engine only after the first turn already ended}
     Audio is "heard" once `end_of_audio` silence arrives: after `silence_chunks` silent chunks the script starts.
     """
@@ -91,12 +92,15 @@ class FakeLive(LiveSession):
             await asyncio.sleep(self.script["delay_s"])
         await self._q.put(LiveEvent("audio", data=b"\x01\x00" * 2400))
         await self._q.put(LiveEvent("output_text", text=text))
-        await self._q.put(LiveEvent("usage", prompt=self.script.get("prompt_tokens", 500),
-                                    response=self.script.get("response_tokens", 100)))
+        for prompt, response in self.script.get("usage_messages",
+                                                [(self.script.get("prompt_tokens", 500), self.script.get("response_tokens", 100))]):
+            await self._q.put(LiveEvent("usage", prompt=prompt, response=response))
         await self._q.put(LiveEvent("turn_complete"))
 
     async def send_tool_response(self, call_id: str, name: str, reply: str) -> None:
         self._replies.append(reply)
+        if self.script.get("no_audio"):        # called the engine, then never spoke
+            return
         if len(self._replies) == self._expected:
             await self._speak(self.script["speak"] if self.script.get("speak") is not None else self._replies[0])
 

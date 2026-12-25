@@ -141,6 +141,11 @@ def score_config(trials: list, thresholds: dict) -> dict:
     g5 = {"n": n, "count": len(dups), "allowed": allowed(g["g5_duplicate_calls"], n), "trials": dups}
     g5["pass"] = g5["count"] <= g5["allowed"]
 
+    # Trials that timed out, or called the engine and then produced no audio, drop out of G4 without a word unless listed.
+    # They do not change any gate or the outcome (decision S2S-D9); the report shows them and the owner decides.
+    warnings = {"timed_out": [t["trial_id"] for t in valid if t.get("timed_out")],
+                "silent_after_call": [t["trial_id"] for t in valid if t.get("silent")]}
+
     branches = []
     if not g1["pass"]:
         branches.append("B")
@@ -153,7 +158,7 @@ def score_config(trials: list, thresholds: dict) -> dict:
     else:
         outcome = "stable"
     return {"n_trials": len(trials), "n_valid": n, "errors": errors, "g1": g1, "g2": g2, "g3": g3, "g4": g4,
-            "g5": g5, "outcome": outcome}
+            "g5": g5, "warnings": warnings, "outcome": outcome}
 
 
 def choose_configuration(scored: dict) -> dict:
