@@ -78,3 +78,16 @@ class TestBudget(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCarried(unittest.TestCase):
+    def test_a_new_directory_starts_with_what_the_old_one_spent(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = Budget(os.path.join(d, "a", "budget.json"), 2.0)
+            old.reserve("t"); old.finish("t", 0.4)
+            new = Budget(os.path.join(d, "b", "budget.json"), 2.0, carried_usd=Budget.spent_in(old.path), carried_from="a")
+            self.assertAlmostEqual(new.spent(), 0.4)
+            self.assertEqual(new.run_spent(), 0.0)
+            tight = Budget(os.path.join(d, "c", "budget.json"), 0.42, carried_usd=0.4)
+            self.assertRaises(BudgetExceeded, tight.reserve, "u")            # 0.4 + the 0.05 default estimate is past 0.42
+            self.assertEqual(Budget.spent_in(os.path.join(d, "none.json")), 0.0)

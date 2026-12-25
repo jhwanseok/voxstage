@@ -176,6 +176,15 @@ report states whether the median met the target of 1.5 s (recorded, never a pass
   (`usage_messages`) and **summed**: a total that is really cumulative only makes the cost look larger.
 - It also stops when more than 10 percent of at least 10 trials ended in an error (rate limits included). The key value is
   read by the adapter only and is scrubbed from every stored error text.
+- **Keeping our own loop free (added 2026-12-25).** One `genai.Client` is built once per run, before the event loop starts.
+  Before the first trial the engine is warmed: setup, prime and the sentence itself run once for all 20 sentences, and nothing of
+  that stays in a session. During a run the engine start (`tools.yaml` read, priming) and each `ask_engine` answer run in a
+  worker thread, one await at a time per session, so the order of a session's calls and its own state are unchanged. A monitor
+  measures how long the loop stands still; each record carries `max_loop_stall_s`, `connect_started_at`, `connect_s` and
+  `connect_loop_stall_s`. A trial above 0.25 s is listed in the report as a measurement-environment problem. No gate number or
+  rule uses these figures.
+- **A new run directory does not reset the cap.** `--run-dir runs/s2s1-r2 --carry-spent-from runs/s2s1` adds what the earlier
+  directory spent to the total of the new one (stored in the new `budget.json`, so a resume needs no flag).
 
 ## Tests
 
@@ -244,3 +253,34 @@ owner by hand), the 1.5 s target, `--paid`, no new extra, extra modules (`budget
 counts as slow in M4), and the scaling of G1, G2 and G5 to the number of valid trials when a run is partial (6 of 60 is 3 of 30).
 For G2, a wording trial in which the model made no call counts as a missed call (G1), not as changed wording; a trial that ended
 in an API error is left out of every gate and listed.
+
+### First paid run, 2026-12-25: stopped by the runner, cause found in our own code
+
+The 2 trials of the small check ran cleanly (`f01-B-1`, `f01-N-1`). The full run (3 workers) then stopped itself after 12 more
+trials because 2 of them ended in `TimeoutError: timed out during opening handshake` (more than 10 percent). In all, 14 trials were
+recorded in `runs/s2s1/` (cost 0.033 USD). That directory is kept as it is and is not part of the sample: the new run takes
+all 120 trials again in a new directory, so that no good results are picked out of a run that was stopped for cause.
+The partial report was not committed.
+
+What the records and a replay without the API (scripted model, real speed, 3 workers) showed: our own event loop stood still for
+up to 36 s during the first 15 trials and for 4 to 16 s several times after. Two causes, both in our code and both synchronous:
+a `genai.Client` was built for every trial (it creates an SSL context, normally 0.4 s, seconds on a busy PC), and the first engine
+start and the first answers ran inside the loop (24.9 s and 12.9 s on a first start, 2.8 s and 4.4 s later). This matches `f01-B-1`
+(call after 0.59 s, first audio after 11.72 s), `f03-N-1` (limit 40 s, wall time 61.4 s) and the two handshake timeouts.
+**Not established:** whether `f02-B-1` (no call, timed out) and `f04-B-1` (reply cut off, timed out) were caused by the frozen loop
+too, or by the server. The fix removes our side as a cause; a new run will show what is left.
+
+Fix (code only; sentences, prompt, gates and the rule for the outcome are unchanged): one client per run, built before the loop;
+engine warm-up before the first trial; engine start and answers in worker threads; a loop monitor and the new record fields above; the
+carried spend. Measured without the API, scripted model at real speed: see the table below.
+
+| Scripted model, real speed, 18 trials each (no API) | median stall | p95 | max | trials above 0.25 s |
+|---|---|---|---|---|
+| 1 worker | 0.027 s | 0.070 s | 0.136 s | 0 |
+| 3 workers | 0.027 s | 0.074 s | 0.074 s | 0 |
+
+Both are far below the 0.25 s limit; before the fix the same replay stalled up to 36.4 s. The engine warm-up (4.7 to 5.8 s here) now
+happens before the first trial, outside the loop. The scripted model cannot show the SSL setup of a real client; that is now done
+once before the loop (`get_client()`; building the real client took 4.75 s on this PC, a second call 0 s), and a test checks that no client is built per session. Three workers are therefore
+kept as the recommended setting; if a real run still shows records above 0.25 s, the report lists them and one worker is the fallback.
+

@@ -13,6 +13,27 @@ from dataclasses import dataclass, field
 from typing import AsyncIterator, Optional
 
 KEY_ENV = "GEMINI_API_KEY"
+_CLIENT = None
+
+
+def _new_client():
+    try:
+        from google import genai
+    except ImportError as e:  # pragma: no cover
+        raise RuntimeError("the google-genai package is not installed (pip install -e .[gemini])") from e
+    return genai.Client(http_options={"api_version": "v1beta"})
+
+
+def get_client():
+    """One `genai.Client` for the whole run. Building one runs `ssl.create_default_context` synchronously (about 0.4 s,
+    several seconds on a busy PC), which froze every running session when it happened inside the event loop once per
+    trial. Call this before the loop starts; later calls return the same object. No request is made here."""
+    global _CLIENT
+    if _CLIENT is None:
+        if not os.environ.get(KEY_ENV):
+            raise RuntimeError(f"{KEY_ENV} is not set")
+        _CLIENT = _new_client()
+    return _CLIENT
 
 
 @dataclass
@@ -127,10 +148,6 @@ class GeminiLive(LiveSession):
     async def open(cls, model: str, system: str, blocking: bool, language_code: Optional[str]) -> "GeminiLive":
         if not os.environ.get(KEY_ENV):
             raise RuntimeError(f"{KEY_ENV} is not set")
-        try:
-            from google import genai
-        except ImportError as e:  # pragma: no cover
-            raise RuntimeError("the google-genai package is not installed (pip install -e .[gemini])") from e
         decl = {"name": "ask_engine",
                 "description": "고객의 말을 규칙 엔진에 전달하고 엔진이 정한 답변 문장을 받는다.",
                 "parameters": {"type": "OBJECT", "properties": {"utterance": {"type": "STRING"}},
@@ -142,8 +159,7 @@ class GeminiLive(LiveSession):
                   "input_audio_transcription": {}, "output_audio_transcription": {}}
         if language_code:
             config["speech_config"] = {"language_code": language_code}
-        client = genai.Client(http_options={"api_version": "v1beta"})
-        cm = client.aio.live.connect(model=model, config=config)
+        cm = get_client().aio.live.connect(model=model, config=config)
         session = await cm.__aenter__()
         return cls(session, cm)
 

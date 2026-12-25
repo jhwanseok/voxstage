@@ -33,20 +33,36 @@ class Budget:
     `done` is the only status that is never run again; `started` (a crash) and `error` (an API failure) run again when the
     owner resumes, and what they cost earlier stays in the total."""
 
-    def __init__(self, path: str, cap_usd: float, default_estimate_usd: float = 0.05, safety: float = 1.5):
+    def __init__(self, path: str, cap_usd: float, default_estimate_usd: float = 0.05, safety: float = 1.5,
+                 carried_usd: Optional[float] = None, carried_from: str = ""):
         self.path, self.cap, self.default, self.safety = path, float(cap_usd), default_estimate_usd, safety
         self.data = {"cap_usd": self.cap, "trials": {}}
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
                 self.data = json.load(f)
             self.data["cap_usd"] = self.cap  # the cap of this run, never a larger one stored earlier
+        # Money spent in an earlier run directory counts against this cap too (a fresh directory is not a fresh budget).
+        # It is stored, so a resume needs no flag; a larger figure given later replaces a smaller stored one, never the reverse.
+        if carried_usd is not None and carried_usd > self.data.get("carried_usd", 0.0):
+            self.data["carried_usd"] = float(carried_usd)
+            self.data["carried_from"] = carried_from
+            self._save()
 
     # ------------------------------------------------------------ queries
     def done_ids(self) -> set:
         return {k for k, v in self.data["trials"].items() if v["status"] == "done"}
 
     def spent(self) -> float:
-        return sum(v["cost"] + v.get("prior", 0.0) for v in self.data["trials"].values())
+        return self.data.get("carried_usd", 0.0) + sum(v["cost"] + v.get("prior", 0.0) for v in self.data["trials"].values())
+
+    def run_spent(self) -> float:
+        """What this run directory itself spent, without the carried amount."""
+        return self.spent() - self.data.get("carried_usd", 0.0)
+
+    @classmethod
+    def spent_in(cls, path: str) -> float:
+        """The total of another run directory's budget file (0 if it does not exist)."""
+        return cls(path, 1e9).spent() if os.path.exists(path) else 0.0
 
     def estimate(self) -> float:
         """Projected cost of the next trial: the largest finished attempt times a margin, never below the default."""
