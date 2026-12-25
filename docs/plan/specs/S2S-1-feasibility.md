@@ -153,19 +153,27 @@ report states whether the median met the target of 1.5 s (recorded, never a pass
 ## How the run is started and stopped
 
 ```
-python -m voxstage.s2s.make_probe_audio                      # once; Windows voice, local, free
-python -m voxstage.s2s.feasibility plan                      # trial count and time estimate
-python -m voxstage.s2s.feasibility run --paid --max-usd 2 --workers 3     # paid; key in GEMINI_API_KEY
-python -m voxstage.s2s.feasibility report --out docs/ledger/s2s-1-feasibility.md
+.venv/Scripts/python -m voxstage.s2s.make_probe_audio                        # once; Windows voice, local, free
+.venv/Scripts/python -m voxstage.s2s.feasibility plan                        # trial count and time estimate
+.venv/Scripts/python -m voxstage.s2s.feasibility run --paid --max-usd 2 --workers 3     # paid; key in GEMINI_API_KEY
+.venv/Scripts/python -m voxstage.s2s.feasibility report --out docs/ledger/s2s-1-feasibility.md
 ```
+
+- Before anything is recorded, `run --paid` checks that `google-genai` is installed (the `gemini` extra, installed in `.venv`
+  on 2026-12-25), that `GEMINI_API_KEY` is set and that all 20 audio files exist in the right format. If not, it prints the
+  problems and exits with code 3, with no trial record and no budget file.
 
 - `--max-usd` is required and may not exceed the 2 USD of the thresholds file; `--paid` is required for a real run;
   `--fake` runs the whole flow against a scripted model with no network, no key and no cost.
 - Before each trial the runner reserves a projected cost (the largest finished trial times 1.5, at least 0.05 USD). If the
   total spent plus that projection would pass the cap, it stops before starting the trial. The total is kept in
-  `runs/s2s1/budget.json`, so a restart continues from it. A finished trial is never run again; a trial that was started and
-  not finished counts at its reservation and is run again. A trial is priced as the larger of the token estimate (every prompt
-  token at the audio input price) and the audio-minutes estimate, so the figure errs high.
+  `runs/s2s1/budget.json`, so a restart continues from it. A trial that finished without an error is never run again. A trial that
+  ended in an API error (billing not connected, a rate limit, a missing package) is not done: it keeps what it cost, and runs
+  again once when the owner resumes the run, never repeatedly inside one run. A trial that was started and not finished (a
+  crash) counts at its reservation and also runs again; the new attempt is added to the old one in the total. A trial is priced as the larger of the token estimate (every prompt
+  token at the audio input price) and the audio-minutes estimate, so the figure errs high. The docs do not say whether the
+  `usage_metadata` messages of a session are running totals or per-message figures, so all of them are kept in the record
+  (`usage_messages`) and **summed**: a total that is really cumulative only makes the cost look larger.
 - It also stops when more than 10 percent of at least 10 trials ended in an error (rate limits included). The key value is
   read by the adapter only and is scrubbed from every stored error text.
 
@@ -182,6 +190,17 @@ No network and no key in the test suite.
 - The thresholds file is the only place the numbers live (a test that the report code has no numeric literals of the
   gates).
 - The full suite passes without `google-genai` installed.
+
+## What the report shows beyond the gates
+
+- Per configuration, the trials that **timed out** and those that **called the engine and then produced no audio**, by trial
+  id, and a warning above the outcome when there is even one. They drop out of G4; the gates and the outcome rule of D9 are not
+  changed by them, and whether they belong in the verdict is for the owner to decide after seeing the result.
+- Scoring uses one record per trial: the last without an error. Earlier attempts that ended in an error are listed under
+  the report with their error text.
+- A table of every trial whose call argument differs from the reference, with both texts and the input transcription, and a
+  column that marks "digits instead of words" (`50달러요` for `오십 달러요`). The normalisation is unchanged, so such a trial still
+  raises the CER; the table is there so the owner can tell spelling from misrecognition.
 
 ## Measurements for the report
 

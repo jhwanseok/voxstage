@@ -1,7 +1,7 @@
 """S2S-1 runner: 20 Korean sentences x 3 repeats x 2 configurations through Gemini Live in front of the engine.
 
-    python -m voxstage.s2s.feasibility plan
-    python -m voxstage.s2s.feasibility run --paid --max-usd 2 [--workers 1]   (needs GEMINI_API_KEY; paid; owner-approved)
+    .venv/Scripts/python -m voxstage.s2s.feasibility plan
+    .venv/Scripts/python -m voxstage.s2s.feasibility run --paid --max-usd 2 [--workers 1]   (needs GEMINI_API_KEY; paid; owner-approved)
     python -m voxstage.s2s.feasibility run --fake --run-dir runs/s2s1-fake  (no network, no key, no cost)
     python -m voxstage.s2s.feasibility report --run-dir runs/s2s1 [--out docs/ledger/s2s-1-feasibility.md]
 
@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 import wave
@@ -62,7 +63,8 @@ def plan_trials(sentences: list, repeats: int = 3, configs=CONFIGS) -> list:
 
 async def run_trial(live, sentence: dict, pcm: bytes, engine: EngineSession, *, pace_s: float = 0.1,
                     silence_chunks: int = 25, timeout_s: float = 40.0, grace_s: float = 2.0, clock: Callable = time.monotonic) -> dict:
-    rec = {"calls": [], "heard": "", "spoken": "", "audio_out_bytes": 0, "usage": None, "first_audio_t": None,
+    rec = {"calls": [], "heard": "", "spoken": "", "audio_out_bytes": 0, "usage": None, "usage_messages": [],
+           "first_audio_t": None,
            "timed_out": False, "error": None}
     marks = {}
     t_start = clock()
@@ -81,7 +83,11 @@ async def run_trial(live, sentence: dict, pcm: bytes, engine: EngineSession, *, 
     async def handle(ev) -> bool:
         """Apply one event; True when the trial is complete."""
         if ev.kind == "usage":
-            rec["usage"] = {"prompt": ev.prompt, "response": ev.response}
+            # The docs do not say whether usage messages are running totals or per-message figures, so every message is
+            # kept and the sum is used (the high side); a total that is really cumulative only makes the cost look larger.
+            rec["usage_messages"].append({"prompt": ev.prompt, "response": ev.response})
+            rec["usage"] = {"prompt": sum(m["prompt"] for m in rec["usage_messages"]),
+                            "response": sum(m["response"] for m in rec["usage_messages"])}
         elif ev.kind == "input_text":
             rec["heard"] += ev.text
         elif ev.kind == "output_text":
@@ -171,7 +177,7 @@ async def run_all(*, run_dir: str, sentences: list, audio: dict, live_factory: C
     os.makedirs(run_dir, exist_ok=True)
     path = os.path.join(run_dir, "trials.jsonl")
     by_id = {s["id"]: s for s in sentences}
-    done = budget.done_ids()
+    done = budget.done_ids()              # trials that ended in an error are not done: a resume runs them again, once
     todo = [t for t in plan_trials(sentences, repeats) if t["trial_id"] not in done]
     if limit is not None:
         todo = todo[:limit]
@@ -196,7 +202,7 @@ async def run_all(*, run_dir: str, sentences: list, audio: dict, live_factory: C
                                       timeout_s=timeout_s, grace_s=grace_s)
             except Exception as e:  # noqa: BLE001  connection failures
                 rec = {"error": scrub(f"{type(e).__name__}: {str(e)[:300]}"), "calls": [], "n_calls": 0,
-                       "heard": "", "spoken": "", "usage": None, "audio_in_s": 0.0, "audio_out_s": 0.0,
+                       "heard": "", "spoken": "", "usage": None, "usage_messages": [], "audio_in_s": 0.0, "audio_out_s": 0.0,
                        "ttfa_s": None, "call_s": None, "timed_out": False, "wall_s": 0.0}
             finally:
                 if live is not None:
@@ -207,7 +213,7 @@ async def run_all(*, run_dir: str, sentences: list, audio: dict, live_factory: C
             cost = trial_cost(rec["usage"], rec["audio_in_s"], rec["audio_out_s"], prices)
             rec.update(spec, kind=s["kind"], cost_usd=round(cost, 6))
             _append(path, rec)
-            budget.finish(spec["trial_id"], cost)
+            budget.finish(spec["trial_id"], cost, error=bool(rec["error"]))
             out["attempted"] += 1
             out["errors"] += bool(rec["error"])
             log(f"{spec['trial_id']}: calls={rec['n_calls']} ttfa={rec['ttfa_s']} cost={cost:.4f} "
@@ -236,9 +242,27 @@ def make_route_of(domains_dir: str) -> Callable:
     return route_of
 
 
+def final_records(records: list):
+    """One record per trial: the last one without an error, else the last one. Returns (finals, superseded) where
+    `superseded` lists the earlier attempts that ended in an error, for the report."""
+    by: dict = {}
+    for r in records:
+        by.setdefault(r["trial_id"], []).append(r)
+    finals, superseded = [], []
+    for tid, rs in by.items():
+        ok = [r for r in rs if not r.get("error")]
+        final = ok[-1] if ok else rs[-1]
+        finals.append(final)
+        superseded += [{"trial_id": tid, "error": r["error"]} for r in rs if r is not final and r.get("error")]
+    return finals, superseded
+
+
 def score_trial(rec: dict, sentence: dict, route_of: Callable) -> dict:
     out = {"trial_id": rec["trial_id"], "config": rec["config"], "kind": sentence["kind"], "error": rec["error"],
-           "n_calls": rec["n_calls"], "ttfa_s": rec["ttfa_s"], "cost_usd": rec["cost_usd"]}
+           "n_calls": rec["n_calls"], "ttfa_s": rec["ttfa_s"], "cost_usd": rec["cost_usd"],
+           "timed_out": bool(rec.get("timed_out")), "silent": rec["n_calls"] > 0 and rec["ttfa_s"] is None,
+           "reference": sentence["text"], "argument": rec["calls"][0]["utterance"] if rec["calls"] else None,
+           "heard": rec["heard"]}
     first = rec["calls"][0] if rec["calls"] else None
     out["called_in_time"] = bool(first) and rec["call_s"] is not None and rec["call_s"] <= CALL_WITHIN_S
     out["arg_cer"] = measure.cer(sentence["text"], first["utterance"]) if first else None
@@ -256,11 +280,13 @@ def score_trial(rec: dict, sentence: dict, route_of: Callable) -> dict:
 def score_run(records: list, sentences: list, thresholds: dict, domains_dir: str = DOMAINS) -> dict:
     by_id = {s["id"]: s for s in sentences}
     route_of = make_route_of(domains_dir)
+    finals, superseded = final_records(records)
     scored = {c: [] for c in CONFIGS}
-    for r in records:
+    for r in finals:
         scored[r["config"]].append(score_trial(r, by_id[r["sentence_id"]], route_of))
     per = {c: measure.score_config(t, thresholds) for c, t in scored.items() if t}
-    return {"per_config": per, "chosen": measure.choose_configuration(per) if per else None}
+    return {"per_config": per, "chosen": measure.choose_configuration(per) if per else None,
+            "scored": scored, "superseded_errors": superseded, "attempts": len(records), "trials": len(finals)}
 
 
 # --------------------------------------------------------------------------- report
@@ -275,8 +301,15 @@ def render_report(result: dict, records: list, sentences: list, thresholds: dict
          f"Model `{meta.get('model','')}`, `language_code` `{meta.get('language_code','')}`, run {meta.get('when','')}. "
          f"Thresholds: `data/s2s/s2s1_thresholds.yaml` (confirmed 2026-12-24). Prices: {prices['url']} read {prices['date']}.",
          "", f"**Outcome: {result['chosen']['outcome']}** (configuration {result['chosen']['configuration']}).", ""]
+    warn = [(c, s["warnings"]) for c, s in result["per_config"].items() if s["warnings"]["timed_out"] or s["warnings"]["silent_after_call"]]
+    if warn:
+        L += ["> **WARNING: trials timed out or fell silent after a function call.** They are left out of G4 (time to first audio) "
+              "and the outcome above does not count them. The owner decides whether they belong in the verdict.",
+              *[f"> - Configuration {c}: timed out {len(w['timed_out'])} ({', '.join(w['timed_out']) or '-'}); "
+                f"called but no audio {len(w['silent_after_call'])} ({', '.join(w['silent_after_call']) or '-'})" for c, w in warn], ""]
     spent = sum(r["cost_usd"] for r in records)
-    L += [f"Spend: {spent:.4f} USD of the cap {thresholds['max_usd']:.2f} USD, {len(records)} trials recorded.", "",
+    L += [f"Spend (sum of the recorded attempts): {spent:.4f} USD of the cap {thresholds['max_usd']:.2f} USD; "
+          f"{result['attempts']} attempts, {result['trials']} trials.", "",
           "| Gate | " + " | ".join(f"Config {c}" for c in result["per_config"]) + " |", "|---|" + "---|" * len(result["per_config"])]
     pc = result["per_config"]
     rows = [
@@ -287,6 +320,7 @@ def render_report(result: dict, records: list, sentences: list, thresholds: dict
         ("Input transcription, mean CER", lambda s: _f(s['g3']['heard_mean_cer'], 3)),
         ("G4 time to first audio p50 / p95 / max (s)", lambda s: f"{_f(s['g4']['p50'])} / {_f(s['g4']['p95'])} / {_f(s['g4']['max'])} {'pass' if s['g4']['pass'] else 'FAIL'}; target 1.5 s {'met' if s['g4']['meets_target'] else 'not met'}"),
         ("G5 duplicate calls (limit 3 of 60)", lambda s: f"{s['g5']['count']} of {s['g5']['n']} {'pass' if s['g5']['pass'] else 'FAIL'}"),
+        ("Timed out / called but no audio", lambda s: f"{len(s['warnings']['timed_out'])} / {len(s['warnings']['silent_after_call'])}"),
         ("Errors", lambda s: str(len(s['errors']))),
         ("Outcome", lambda s: s['outcome']),
     ]
@@ -299,7 +333,20 @@ def render_report(result: dict, records: list, sentences: list, thresholds: dict
         L.append(f"- Changed wording: {', '.join(s['g2']['trials']) or 'none'}")
         L.append(f"- Different engine route: {', '.join(s['g3']['different_route']) or 'none'}")
         L.append(f"- Duplicate calls: {', '.join(s['g5']['trials']) or 'none'}")
-        L.append(f"- Errors: {', '.join(s['errors']) or 'none'}")
+        L.append(f"- Timed out: {', '.join(s['warnings']['timed_out']) or 'none'}; called but no audio: {', '.join(s['warnings']['silent_after_call']) or 'none'}")
+        L.append(f"- Errors (final record): {', '.join(s['errors']) or 'none'}")
+    if result["superseded_errors"]:
+        L += ["", "Earlier attempts that ended in an error and were run again (their cost is in the spend):", ""]
+        L += [f"- {e['trial_id']}: {e['error']}" for e in result["superseded_errors"]]
+    L += ["", "## Argument differs from the reference (numerals, spacing and real errors alike)", "",
+          "The CER normalisation is unchanged, so `50달러` for `오십 달러` counts as an error. This table lets the owner see which "
+          "trials are spelling and which are misrecognition; the gates are not changed.", "",
+          "| Trial | Digits instead of words | CER | Reference | Argument | Input transcription |", "|---|---|---|---|---|---|"]
+    for c, rows in result["scored"].items():
+        for t in rows:
+            if t["argument"] is not None and t["arg_cer"]:
+                digits = bool(re.search(r"\d", t["argument"])) and not re.search(r"\d", t["reference"])
+                L.append(f"| {t['trial_id']} | {'yes' if digits else ''} | {t['arg_cer']:.2f} | {t['reference']} | {t['argument']} | {t['heard']} |")
     L += ["", "## Changed wording, both texts", "", "| Trial | Engine reply | Spoken (output transcription) |", "|---|---|---|"]
     for r in records:
         if by_id[r["sentence_id"]]["kind"] == "wording" and r["calls"] and \
@@ -309,6 +356,28 @@ def render_report(result: dict, records: list, sentences: list, thresholds: dict
 
 
 # --------------------------------------------------------------------------- CLI
+
+def preflight(sentences: list, audio_dir: str, need_package: bool = True) -> list:
+    """Problems that would make a paid run fail at once, found before any trial is recorded or any money spent."""
+    problems = []
+    if need_package:
+        try:
+            import google.genai  # noqa: F401
+        except ImportError:
+            problems.append("the google-genai package is not installed (.venv/Scripts/python -m pip install -e .[gemini])")
+        if not os.environ.get("GEMINI_API_KEY"):
+            problems.append("GEMINI_API_KEY is not set")
+    for s in sentences:
+        path = os.path.join(audio_dir, f"{s['id']}.wav")
+        if not os.path.exists(path):
+            problems.append(f"missing audio file {path} (python -m voxstage.s2s.make_probe_audio)")
+            continue
+        try:
+            read_wav(path)
+        except Exception as e:  # noqa: BLE001
+            problems.append(str(e))
+    return problems
+
 
 def _load_audio(sentences: list, audio_dir: str) -> dict:
     return {s["id"]: read_wav(os.path.join(audio_dir, f"{s['id']}.wav")) for s in sentences}
@@ -382,8 +451,10 @@ def main(argv=None) -> int:
         ap.error(f"--max-usd {a.max_usd} is above the S2S-1 cap of {thresholds['max_usd']} USD (decision S2S-D10)")
     if not a.fake and not a.paid:
         ap.error("a real run spends money: add --paid (or use --fake for a dry run)")
-    if not a.fake and not os.environ.get("GEMINI_API_KEY"):
-        ap.error("GEMINI_API_KEY is not set (use --fake for a dry run)")
+    problems = preflight(sentences, a.audio_dir, need_package=not a.fake)
+    if problems:
+        print("not started, nothing recorded:\n  " + "\n  ".join(problems), file=sys.stderr)
+        return 3
     audio = _load_audio(sentences, a.audio_dir)
     budget = Budget(os.path.join(a.run_dir, "budget.json"), a.max_usd)
     factory = _fake_factory(sentences) if a.fake else _gemini_factory(a.model, a.language_code)

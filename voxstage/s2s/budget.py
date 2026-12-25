@@ -1,8 +1,9 @@
 """Spend cap enforced in code (decision S2S-D10), kept on disk so a restart keeps the total.
 
 Every trial is `reserve`d before it starts (at the projected cost) and `finish`ed with its measured cost. A trial that
-was started and never finished (a crash, a stop) keeps counting at its reservation and is run again, so the total
-can only be too high, never too low. A finished trial is never run again.
+was started and never finished (a crash) keeps counting at its reservation, and a trial that ended in an API error keeps
+counting at what it cost; both run again when the run is resumed, and the new attempt is added to the old one, so the
+total can only be too high, never too low. A trial that finished without an error is never run again.
 """
 
 from __future__ import annotations
@@ -28,6 +29,10 @@ def trial_cost(usage: Optional[dict], audio_in_s: float, audio_out_s: float, pri
 
 
 class Budget:
+    """trials[id] = {"status": started | done | error, "cost": this attempt, "prior": earlier attempts of the same trial}.
+    `done` is the only status that is never run again; `started` (a crash) and `error` (an API failure) run again when the
+    owner resumes, and what they cost earlier stays in the total."""
+
     def __init__(self, path: str, cap_usd: float, default_estimate_usd: float = 0.05, safety: float = 1.5):
         self.path, self.cap, self.default, self.safety = path, float(cap_usd), default_estimate_usd, safety
         self.data = {"cap_usd": self.cap, "trials": {}}
@@ -41,30 +46,31 @@ class Budget:
         return {k for k, v in self.data["trials"].items() if v["status"] == "done"}
 
     def spent(self) -> float:
-        return sum(v["cost"] for v in self.data["trials"].values())
+        return sum(v["cost"] + v.get("prior", 0.0) for v in self.data["trials"].values())
 
     def estimate(self) -> float:
-        """Projected cost of the next trial: the largest finished trial times a margin, never below the default."""
-        done = [v["cost"] for v in self.data["trials"].values() if v["status"] == "done"]
+        """Projected cost of the next trial: the largest finished attempt times a margin, never below the default."""
+        done = [v["cost"] for v in self.data["trials"].values() if v["status"] in ("done", "error")]
         return max(self.default, self.safety * max(done)) if done else self.default
 
     # ------------------------------------------------------------ changes
     def reserve(self, trial_id: str) -> float:
-        """Refuse before the trial starts if it could take the total past the cap."""
+        """Refuse before the trial starts if it could take the total past the cap. An earlier attempt of the same trial
+        stays counted (as `prior`)."""
         est = self.estimate()
-        if self.spent() - self._pending(trial_id) + est > self.cap:
+        if self.spent() + est > self.cap:
             raise BudgetExceeded(f"next trial may cost {est:.4f} USD; spent {self.spent():.4f} of {self.cap:.2f} USD")
-        self.data["trials"][trial_id] = {"status": "started", "cost": est}
+        old = self.data["trials"].get(trial_id)
+        prior = (old["cost"] + old.get("prior", 0.0)) if old else 0.0
+        self.data["trials"][trial_id] = {"status": "started", "cost": est, "prior": prior}
         self._save()
         return est
 
-    def finish(self, trial_id: str, cost: float) -> None:
-        self.data["trials"][trial_id] = {"status": "done", "cost": float(cost)}
+    def finish(self, trial_id: str, cost: float, error: bool = False) -> None:
+        t = self.data["trials"][trial_id]
+        self.data["trials"][trial_id] = {"status": "error" if error else "done", "cost": float(cost),
+                                         "prior": t.get("prior", 0.0)}
         self._save()
-
-    def _pending(self, trial_id: str) -> float:
-        t = self.data["trials"].get(trial_id)
-        return t["cost"] if t and t["status"] == "started" else 0.0
 
     def _save(self) -> None:
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
