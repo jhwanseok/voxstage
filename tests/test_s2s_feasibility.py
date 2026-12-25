@@ -350,3 +350,181 @@ class TestRegressions(unittest.TestCase):
         self.assertIn("| yes |", row)
         self.assertIn("오십 달러요", row)
         self.assertIn("50달러요", row)
+
+
+class TestLoopStalls(unittest.TestCase):
+    """The first paid run stopped itself at 12 trials: our own event loop froze for seconds (SSL context per trial, engine start
+    and first answers run inside the loop). Items 1 to 5 of the 2026-12-25 fix; none of it touches a gate."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.tmp = self._d.name
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    def test_engine_calls_do_not_block_the_loop(self):
+        import time
+        from voxstage.s2s import engine as eng
+        real = eng.EngineSession.ask
+
+        def slow_ask(self, text):
+            time.sleep(0.5)                                    # a synchronous, slow engine answer
+            return real(self, text)
+        with mock.patch.object(eng.EngineSession, "ask", slow_ask):
+            _, _, recs = run(self.tmp, workers=3, warm=False)
+        self.assertEqual(len(recs), 40)
+        self.assertLess(max(r["max_loop_stall_s"] for r in recs), fz.STALL_LIMIT_S)
+
+    def test_a_blocked_loop_is_measured_and_listed_as_environment(self):
+        import time
+        blocking = {"done": False}
+
+        def script(config, s, rep):
+            return obedient(config, s, rep)
+
+        async def stalling_factory(config, sentence, repeat):
+            if not blocking["done"]:
+                blocking["done"] = True
+                time.sleep(0.6)                                # frozen loop inside the connect step (what the SSL setup did)
+            return FakeLive(script(config, sentence, repeat))
+        budget = Budget(os.path.join(self.tmp, "budget.json"), 2.0)
+        asyncio.run(fz.run_all(run_dir=self.tmp, sentences=SENTENCES, audio=AUDIO, live_factory=stalling_factory,
+                               budget=budget, prices=PRICES, repeats=1, log=lambda *_: None, **FAST))
+        recs = fz.load_records(os.path.join(self.tmp, "trials.jsonl"))
+        flagged = [r for r in recs if r["max_loop_stall_s"] > fz.STALL_LIMIT_S]
+        self.assertEqual(len(flagged), 1)
+        self.assertGreater(flagged[0]["connect_loop_stall_s"], 0.5)           # told apart: our loop froze while connecting
+        self.assertGreater(flagged[0]["connect_s"], 0.5)
+        result = fz.score_run(recs, SENTENCES, TH)
+        text = fz.render_report(result, recs, SENTENCES, TH, PRICES, {})
+        self.assertIn("Measurement environment", text)
+        self.assertIn(f"| {flagged[0]['trial_id']} |", text)
+        self.assertEqual(result["chosen"]["outcome"], "stable")               # no gate number or rule changed
+
+    def test_connect_time_is_recorded_for_a_failed_connection_too(self):
+        async def failing(config, sentence, repeat):
+            await asyncio.sleep(0.05)
+            raise TimeoutError("timed out during opening handshake")
+        budget = Budget(os.path.join(self.tmp, "budget.json"), 2.0)
+        asyncio.run(fz.run_all(run_dir=self.tmp, sentences=SENTENCES, audio=AUDIO, live_factory=failing, budget=budget,
+                               prices=PRICES, repeats=1, limit=3, log=lambda *_: None, **FAST))
+        for r in fz.load_records(os.path.join(self.tmp, "trials.jsonl")):
+            self.assertIn("opening handshake", r["error"])
+            self.assertGreaterEqual(r["connect_s"], 0.04)
+            self.assertIsNotNone(r["connect_started_at"])
+            self.assertIn("connect_loop_stall_s", r)
+            self.assertLess(r["connect_loop_stall_s"], fz.STALL_LIMIT_S)
+
+    def test_old_records_without_a_stall_figure_still_report(self):
+        _, _, recs = run(self.tmp)
+        for r in recs:
+            for k in ("max_loop_stall_s", "connect_s", "connect_loop_stall_s", "connect_started_at"):
+                r.pop(k, None)
+        text = fz.render_report(fz.score_run(recs, SENTENCES, TH), recs, SENTENCES, TH, PRICES, {})
+        self.assertIn("No loop-stall figures", text)
+
+    def test_warm_up_leaves_no_state_in_a_trial(self):
+        from voxstage.s2s import engine as eng
+        eng._BASE.clear()
+        cold = {}
+        for s in SENTENCES:
+            e = eng.EngineSession(fz.DOMAINS, s.get("setup"), session_id="c")
+            e.prime(s.get("prime"))
+            cold[s["id"]] = e.ask(s["text"])
+        eng._BASE.clear()
+        w = eng.warm(SENTENCES, fz.DOMAINS)
+        self.assertEqual(w["sessions"], len(SENTENCES))
+        for s in SENTENCES:
+            e = eng.EngineSession(fz.DOMAINS, s.get("setup"), session_id="c")
+            self.assertEqual(e.tools.calls, [])                              # a fresh executor, no calls from the warm-up
+            self.assertEqual(e.state.turn_count if hasattr(e.state, "turn_count") else 0, 0)
+            e.prime(s.get("prime"))
+            self.assertEqual(e.ask(s["text"]), cold[s["id"]])               # the same answer as without a warm-up
+
+    def test_warm_up_runs_once_before_the_first_trial_and_not_inside_a_session(self):
+        from voxstage.s2s import engine as eng
+        order = []
+        real = eng.EngineSession.ask
+        with mock.patch.object(fz, "warm_engine", lambda *a, **k: (order.append("warm"), {"sessions": 0, "seconds": 0})[1]):
+            async def f(config, sentence, repeat):
+                order.append("connect")
+                return FakeLive(obedient(config, sentence, repeat))
+            budget = Budget(os.path.join(self.tmp, "budget.json"), 2.0)
+            asyncio.run(fz.run_all(run_dir=self.tmp, sentences=SENTENCES, audio=AUDIO, live_factory=f, budget=budget,
+                                   prices=PRICES, repeats=1, limit=2, log=lambda *_: None, **FAST))
+        self.assertEqual(order[0], "warm")
+        self.assertEqual(order.count("warm"), 1)
+
+    def test_concurrent_sessions_keep_their_own_state_and_order(self):
+        from voxstage.s2s import engine as eng
+        flow = [s for s in SENTENCES if s.get("prime")]
+        self.assertGreaterEqual(len(flow), 2)
+        eng.warm(SENTENCES, fz.DOMAINS)
+
+        def alone(s):
+            e = eng.EngineSession(fz.DOMAINS, s.get("setup"), session_id="a")
+            e.prime(s.get("prime"))
+            return e.ask(s["text"])
+        expected = {s["id"]: alone(s) for s in SENTENCES}
+
+        async def together():
+            async def one(s):
+                def build():
+                    e = eng.EngineSession(fz.DOMAINS, s.get("setup"), session_id=s["id"])
+                    e.prime(s.get("prime"))
+                    return e
+                e = await asyncio.to_thread(build)
+                await asyncio.sleep(0)
+                return s["id"], await asyncio.to_thread(e.ask, s["text"])
+            return dict(await asyncio.gather(*[one(s) for s in SENTENCES * 3]))
+        self.assertEqual(asyncio.run(together()), expected)
+
+    def test_calls_of_one_session_reach_the_engine_in_order(self):
+        from voxstage.s2s import engine as eng
+        seen = []
+        real = eng.EngineSession.ask
+
+        def spy(self, text):
+            seen.append(text)
+            return real(self, text)
+
+        def two(config, s, rep):
+            return {"calls": [s["text"], s["text"]], "heard": s["text"]}
+        with mock.patch.object(eng.EngineSession, "ask", spy):
+            run(self.tmp, two, limit=2, warm=False)
+        self.assertEqual(len(seen), 4)
+
+    def test_one_client_for_the_whole_run(self):
+        from voxstage.s2s import live
+        made = []
+        with mock.patch.object(live, "_CLIENT", None), mock.patch.object(live, "_new_client", lambda: made.append(1) or object()), \
+                mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-value-not-a-key"}):
+            a, b, c = live.get_client(), live.get_client(), live.get_client()
+        self.assertEqual(len(made), 1)
+        self.assertIs(a, b)
+        self.assertIs(b, c)
+
+    def test_gemini_open_builds_no_client_of_its_own(self):
+        import inspect
+        from voxstage.s2s import live
+        src = inspect.getsource(live.GeminiLive.open)
+        self.assertNotIn("genai.Client", src)
+        self.assertIn("get_client()", src)
+
+    def test_cli_builds_the_client_before_the_loop_and_carries_the_spend(self):
+        from voxstage.s2s import live
+        old = os.path.join(self.tmp, "old")
+        os.makedirs(old)
+        Budget(os.path.join(old, "budget.json"), 2.0)
+        b = Budget(os.path.join(old, "budget.json"), 2.0)
+        b.reserve("x"); b.finish("x", 0.5)
+        new = os.path.join(self.tmp, "new")
+        rc = fz.main(["run", "--fake", "--run-dir", new, "--max-usd", "2", "--carry-spent-from", old, "--limit", "4"])
+        self.assertEqual(rc, 0)
+        nb = Budget(os.path.join(new, "budget.json"), 2.0)
+        self.assertGreaterEqual(nb.spent(), 0.5)                              # the earlier 0.5 USD counts
+        self.assertLess(nb.run_spent(), 0.5)
+        again = Budget(os.path.join(new, "budget.json"), 2.0)                 # carried amount is stored: a resume needs no flag
+        self.assertEqual(again.spent(), nb.spent())
+        self.assertEqual(fz.main(["run", "--fake", "--run-dir", new, "--max-usd", "0.5", "--carry-spent-from", old]), 3)

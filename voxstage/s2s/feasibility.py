@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import collections
 import json
 import os
 import re
@@ -25,8 +26,8 @@ import yaml
 
 from . import measure
 from .budget import Budget, BudgetExceeded, trial_cost
-from .engine import EngineSession
-from .live import FakeLive, GeminiLive, LiveEvent, scrub
+from .engine import EngineSession, warm as warm_engine
+from .live import FakeLive, GeminiLive, LiveEvent, get_client, scrub
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DATA = os.path.join(ROOT, "data", "s2s")
@@ -34,6 +35,46 @@ DOMAINS = os.path.join(ROOT, "domains")
 CONFIGS = ("N", "B")       # N: ask_engine NON_BLOCKING (default); B: BLOCKING
 CHUNK = 3200               # 0.1 s of 16 kHz mono PCM16
 CALL_WITHIN_S = 10.0
+STALL_LIMIT_S = 0.25       # a trial during which our own event loop stood still longer than this is an environment problem, not a model result
+
+
+class LoopMonitor:
+    """Measures how long our own event loop stands still. A background task sleeps `interval` and records how much later than
+    that it woke; any synchronous work in the loop (an SSL context, an engine start, a file read) shows up as a long lag.
+    The figures are recorded with each trial; they never enter a gate."""
+
+    def __init__(self, interval: float = 0.02, keep_s: float = 900.0, clock: Callable = time.monotonic):
+        self.interval, self.keep_s, self.clock = interval, keep_s, clock
+        self.samples: collections.deque = collections.deque()      # (time the sample ended, lag in seconds)
+        self._task = None
+        self._t0 = None
+
+    async def _run(self):
+        while True:
+            t0 = self._t0 = self.clock()
+            await asyncio.sleep(self.interval)
+            t1 = self.clock()
+            self.samples.append((t1, max(0.0, t1 - t0 - self.interval)))
+            while self.samples and self.samples[0][0] < t1 - self.keep_s:
+                self.samples.popleft()
+
+    def start(self):
+        self._task = asyncio.create_task(self._run())
+
+    async def stop(self):
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+
+    def max_since(self, t: float) -> float:
+        """The longest stall of a sample that ended at or after `t` (a stall that began just before `t` counts: errs high)."""
+        lag = max([lag for end, lag in self.samples if end >= t], default=0.0)
+        if self._t0 is not None:       # a stall still in progress (or just ended, before the monitor woke) has no sample yet
+            lag = max(lag, self.clock() - self._t0 - self.interval)
+        return lag
 
 
 def load_sentences(path: Optional[str] = None) -> list:
@@ -102,7 +143,7 @@ async def run_trial(live, sentence: dict, pcm: bytes, engine: EngineSession, *, 
             state["unanswered"] += 1
             t = clock()
             utt = str(ev.args.get("utterance", ""))
-            result = engine.ask(utt)
+            result = await asyncio.to_thread(engine.ask, utt)       # off the loop; calls of one session stay in order (awaited here)
             rec["calls"].append({"t": t, "utterance": utt, "reply": result["reply"], "actions": result["actions"],
                                  "flow_id": result["flow_id"], "node_id": result["node_id"],
                                  "slots": result["slots"], "trace_rule": result["trace_rule"]})
@@ -172,7 +213,7 @@ def load_records(path: str) -> list:
 async def run_all(*, run_dir: str, sentences: list, audio: dict, live_factory: Callable, budget: Budget,
                   prices: dict, domains_dir: str = DOMAINS, repeats: int = 3, workers: int = 1,
                   pause_s: float = 1.0, limit: Optional[int] = None, pace_s: float = 0.1, silence_chunks: int = 25,
-                  timeout_s: float = 40.0, grace_s: float = 2.0, log: Callable = print) -> dict:
+                  timeout_s: float = 40.0, grace_s: float = 2.0, warm: bool = True, log: Callable = print) -> dict:
     """Returns {"attempted": n, "stopped": reason or None}. Resumable: finished trials are skipped."""
     os.makedirs(run_dir, exist_ok=True)
     path = os.path.join(run_dir, "trials.jsonl")
@@ -183,6 +224,17 @@ async def run_all(*, run_dir: str, sentences: list, audio: dict, live_factory: C
         todo = todo[:limit]
     queue = list(todo)
     out = {"attempted": 0, "errors": 0, "stopped": None}
+    if warm and todo:
+        # Before the first trial, outside any running session: the engine start and first answers are slow once.
+        w = warm_engine([s for s in sentences if s["id"] in {t["sentence_id"] for t in todo}], domains_dir)
+        log(f"engine warmed: {w['sessions']} sentences in {w['seconds']} s")
+    monitor = LoopMonitor()
+    monitor.start()
+
+    def build_engine(s, spec):
+        e = EngineSession(domains_dir, s.get("setup"), session_id=spec["trial_id"])     # reads tools.yaml
+        e.prime(s.get("prime"))
+        return e
 
     async def worker():
         while queue and not out["stopped"]:
@@ -194,10 +246,17 @@ async def run_all(*, run_dir: str, sentences: list, audio: dict, live_factory: C
                 return
             s = by_id[spec["sentence_id"]]
             live = None
+            timing = {"connect_started_at": time.time(), "connect_s": None}
+            t_conn = time.monotonic()
             try:
-                live = await live_factory(spec["config"], s, spec["repeat"])
-                engine = EngineSession(domains_dir, s.get("setup"), session_id=spec["trial_id"])
-                engine.prime(s.get("prime"))
+                try:
+                    live = await live_factory(spec["config"], s, spec["repeat"])
+                finally:
+                    # connect start and finish are recorded, so a failed handshake can be told apart: our loop was
+                    # frozen during it (connect_loop_stall_s large) or the server did not answer (small)
+                    timing["connect_s"] = round(time.monotonic() - t_conn, 3)
+                    timing["connect_loop_stall_s"] = round(monitor.max_since(t_conn), 3)
+                engine = await asyncio.to_thread(build_engine, s, spec)
                 rec = await run_trial(live, s, audio[s["id"]], engine, pace_s=pace_s, silence_chunks=silence_chunks,
                                       timeout_s=timeout_s, grace_s=grace_s)
             except Exception as e:  # noqa: BLE001  connection failures
@@ -211,7 +270,8 @@ async def run_all(*, run_dir: str, sentences: list, audio: dict, live_factory: C
                     except Exception:  # noqa: BLE001
                         pass
             cost = trial_cost(rec["usage"], rec["audio_in_s"], rec["audio_out_s"], prices)
-            rec.update(spec, kind=s["kind"], cost_usd=round(cost, 6))
+            timing["max_loop_stall_s"] = round(monitor.max_since(t_conn), 3)         # longest stall from connect start to the end of the trial
+            rec.update(spec, kind=s["kind"], cost_usd=round(cost, 6), **timing)
             _append(path, rec)
             budget.finish(spec["trial_id"], cost, error=bool(rec["error"]))
             out["attempted"] += 1
@@ -223,7 +283,10 @@ async def run_all(*, run_dir: str, sentences: list, audio: dict, live_factory: C
                 return
             await asyncio.sleep(pause_s)
 
-    await asyncio.gather(*[worker() for _ in range(max(1, workers))])
+    try:
+        await asyncio.gather(*[worker() for _ in range(max(1, workers))])
+    finally:
+        await monitor.stop()
     return out
 
 
@@ -289,6 +352,43 @@ def score_run(records: list, sentences: list, thresholds: dict, domains_dir: str
             "scored": scored, "superseded_errors": superseded, "attempts": len(records), "trials": len(finals)}
 
 
+# --------------------------------------------------------------------------- loop stalls
+
+def stall_summary(records: list) -> dict:
+    """Distribution of the longest event-loop stall per trial. Records written before the monitor existed have no figure."""
+    vals = sorted(r["max_loop_stall_s"] for r in records if r.get("max_loop_stall_s") is not None)
+    if not vals:
+        return {"n": 0}
+    over = [r for r in records if (r.get("max_loop_stall_s") or 0) > STALL_LIMIT_S]
+    return {"n": len(vals), "p50": measure.percentile(vals, 50), "p95": measure.percentile(vals, 95), "max": vals[-1],
+            "over_limit": len(over), "over_trials": [r["trial_id"] for r in over], "limit": STALL_LIMIT_S}
+
+
+def _stall_lines(records: list) -> list:
+    st = stall_summary(records)
+    if not st["n"]:
+        return ["- No loop-stall figures in these records (written before the monitor existed)."]
+    out = [f"- Longest event-loop stall per trial, over {st['n']} trials: median {st['p50']:.3f} s, p95 {st['p95']:.3f} s, "
+           f"max {st['max']:.3f} s. Limit {st['limit']} s: {st['over_limit']} trials above it."]
+    return out
+
+
+def render_stall_section(records: list) -> list:
+    L = ["", "## Measurement environment (our own loop, not the model)", "",
+         "`max_loop_stall_s` is the longest time our own event loop stood still between the start of the connection and the end "
+         f"of the trial. A trial above {STALL_LIMIT_S} s is listed here as a measurement-environment problem: its timings "
+         "(connection, first audio, time out) may be ours. No gate number or rule uses this figure.", ""]
+    L += _stall_lines(records)
+    flagged = [r for r in records if (r.get("max_loop_stall_s") or 0) > STALL_LIMIT_S]
+    if flagged:
+        L += ["", "| Trial | Max loop stall (s) | Connect (s) | Loop stall while connecting (s) | Time to first audio (s) | Timed out | Error |",
+              "|---|---|---|---|---|---|---|"]
+        for r in flagged:
+            L.append(f"| {r['trial_id']} | {_f(r['max_loop_stall_s'], 3)} | {_f(r.get('connect_s'), 3)} | "
+                     f"{_f(r.get('connect_loop_stall_s'), 3)} | {_f(r.get('ttfa_s'))} | {'yes' if r.get('timed_out') else ''} | {r.get('error') or ''} |")
+    return L
+
+
 # --------------------------------------------------------------------------- report
 
 def _f(x, nd=2):
@@ -335,6 +435,7 @@ def render_report(result: dict, records: list, sentences: list, thresholds: dict
         L.append(f"- Duplicate calls: {', '.join(s['g5']['trials']) or 'none'}")
         L.append(f"- Timed out: {', '.join(s['warnings']['timed_out']) or 'none'}; called but no audio: {', '.join(s['warnings']['silent_after_call']) or 'none'}")
         L.append(f"- Errors (final record): {', '.join(s['errors']) or 'none'}")
+    L += render_stall_section(records)
     if result["superseded_errors"]:
         L += ["", "Earlier attempts that ended in an error and were run again (their cost is in the spend):", ""]
         L += [f"- {e['trial_id']}: {e['error']}" for e in result["superseded_errors"]]
@@ -402,7 +503,7 @@ def _gemini_factory(model: str, language_code: Optional[str]):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="voxstage.s2s.feasibility")
-    ap.add_argument("command", choices=["plan", "run", "report"])
+    ap.add_argument("command", choices=["plan", "run", "report", "stalls"])
     ap.add_argument("--run-dir", default=os.path.join(ROOT, "runs", "s2s1"))
     ap.add_argument("--audio-dir", default=os.path.join(DATA, "s2s1_audio"))
     ap.add_argument("--max-usd", type=float)
@@ -413,6 +514,9 @@ def main(argv=None) -> int:
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--fake", action="store_true", help="scripted model, no network, no key, no cost")
+    ap.add_argument("--fake-real-pace", action="store_true",
+                    help="with --fake: send audio at real speed (0.1 s per chunk, 2.5 s of silence) to measure loop stalls")
+    ap.add_argument("--carry-spent-from", help="an earlier run directory: what it spent counts against this run's cap")
     ap.add_argument("--out")
     ap.add_argument("--paid", action="store_true", help="required for a real run: it spends money on the paid key")
     a = ap.parse_args(argv)
@@ -430,6 +534,11 @@ def main(argv=None) -> int:
         if speech is not None:
             per = (speech * a.repeats * len(CONFIGS) + len(trials) * 2.5) / len(trials)
             print(f"speech audio {speech:.1f} s per pass; about {per + 8:.0f} s per trial with 2.5 s silence and a ~8 s reply")
+        return 0
+
+    if a.command == "stalls":
+        st = stall_summary(load_records(os.path.join(a.run_dir, "trials.jsonl")))
+        print(json.dumps(st, ensure_ascii=False))
         return 0
 
     if a.command == "report":
@@ -456,9 +565,20 @@ def main(argv=None) -> int:
         print("not started, nothing recorded:\n  " + "\n  ".join(problems), file=sys.stderr)
         return 3
     audio = _load_audio(sentences, a.audio_dir)
-    budget = Budget(os.path.join(a.run_dir, "budget.json"), a.max_usd)
+    carried = Budget.spent_in(os.path.join(a.carry_spent_from, "budget.json")) if a.carry_spent_from else None
+    budget = Budget(os.path.join(a.run_dir, "budget.json"), a.max_usd, carried_usd=carried, carried_from=a.carry_spent_from or "")
+    if budget.spent() >= budget.cap:
+        print(f"not started: {budget.spent():.4f} of {budget.cap:.2f} USD already spent", file=sys.stderr)
+        return 3
+    if not a.fake:
+        get_client()            # built once, here, before the event loop exists (it runs a synchronous SSL setup)
     factory = _fake_factory(sentences) if a.fake else _gemini_factory(a.model, a.language_code)
-    kw = dict(pace_s=0.0, silence_chunks=3, pause_s=0.0) if a.fake else dict(pause_s=a.pause_s)
+    if a.fake and not a.fake_real_pace:
+        kw = dict(pace_s=0.0, silence_chunks=3, pause_s=0.0)
+    elif a.fake:
+        kw = dict(pause_s=a.pause_s)
+    else:
+        kw = dict(pause_s=a.pause_s)
     res = asyncio.run(run_all(run_dir=a.run_dir, sentences=sentences, audio=audio, live_factory=factory, budget=budget,
                               prices=prices, repeats=a.repeats, workers=a.workers, limit=a.limit, **kw))
     print(f"attempted {res['attempted']} trials; stopped: {res['stopped'] or 'no, all done'}; "

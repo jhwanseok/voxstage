@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import os
+import threading
 from typing import Optional
 
 from ..dialogue import step
@@ -17,6 +18,7 @@ from ..turn import ButtonPress, Dtmf, Utterance
 
 DOMAIN, LANG = "bank", "ko"
 _BASE: dict = {}
+_LOCK = threading.Lock()      # sessions are built in worker threads; the first build must happen once
 
 
 def _manager(domains_dir: str, tools):
@@ -24,9 +26,11 @@ def _manager(domains_dir: str, tools):
     so one is built per directory and each session gets a shallow copy with its own executor."""
     from ..rules.interpreter import build_manager
     key = os.path.abspath(domains_dir)
-    if key not in _BASE:
-        _BASE[key] = build_manager(domains_dir, DOMAIN, LANG, tools)
-    m = copy.copy(_BASE[key])
+    with _LOCK:
+        if key not in _BASE:
+            _BASE[key] = build_manager(domains_dir, DOMAIN, LANG, tools)
+        base = _BASE[key]
+    m = copy.copy(base)
     m.tools = tools
     return m
 
@@ -75,3 +79,18 @@ def _route_id(trace: dict) -> str:
         if trace.get(key):
             return f"{key}:{trace[key]}"
     return ""
+
+
+def warm(sentences: list, domains_dir: str) -> dict:
+    """Run setup, prime and the sentence itself once for every sentence, in the calling thread, before any trial.
+
+    The first engine start and the first `ask` are slow (seconds, and much more on a busy PC); done inside the event loop
+    they froze every running Live session. Nothing of this stays: each session still gets its own state and its own
+    `FakeApiExecutor`, and the cached manager is stateless (ADR 0002). Returns the time taken."""
+    import time
+    t0 = time.monotonic()
+    for s in sentences:
+        e = EngineSession(domains_dir, s.get("setup"), session_id=f"warm-{s['id']}")
+        e.prime(s.get("prime"))
+        e.ask(s["text"])
+    return {"sessions": len(sentences), "seconds": round(time.monotonic() - t0, 2)}
