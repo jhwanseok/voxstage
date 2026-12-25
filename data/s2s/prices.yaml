@@ -1,0 +1,9 @@
+# List prices used to price a trial. Source: https://aistudio.google.com/docs/pricing (gemini-live-1 and gemini-4-live,
+# paid tier), read 2026-12-23 and 2026-12-24. Re-read before a run; the date is printed in the report.
+date: "2026-12-24"
+url: https://aistudio.google.com/docs/pricing
+audio_in_usd_per_min: 0.005
+audio_out_usd_per_min: 0.018
+# Token prices, used as a second, conservative estimate: every prompt token is priced as audio input.
+audio_in_usd_per_mtok: 3.00
+audio_out_usd_per_mtok: 12.00

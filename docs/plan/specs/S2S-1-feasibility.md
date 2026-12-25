@@ -1,7 +1,8 @@
 # Spec S2S-1: feasibility of Gemini Live in front of the rule engine
 
-Status: needs decisions. The owner confirms the thresholds in "Thresholds" (marked proposed) and the spend and key
-questions at the end before the status becomes `ready`. Read first: [ADR 0015](../../decisions/0015-speech-to-speech-track.md),
+Status: ready (2026-12-25). The owner confirmed the thresholds, the spend cap and the way the run is started on 2026-12-24
+(decisions S2S-D9 and S2S-D10 in the decision sheet). The code, the sentences, the frozen inputs and the test audio are built;
+the paid run waits for the owner to connect billing and to say so, and has not been started. Read first: [ADR 0015](../../decisions/0015-speech-to-speech-track.md),
 [decision-sheet.md](../decision-sheet.md) section "S2S decisions (started 2026-12-23)", [ADR 0002](../../decisions/0002-dialogue-manager-contract.md),
 `voxstage/dialogue.py` (`step`), `voxstage/turn.py`, `voxstage/events.py`.
 
@@ -20,8 +21,12 @@ This item builds a measuring script, not the product. The adapter, the backend a
 - Branches: calls often missed, then the app feeds Gemini's input transcription to the engine itself; wording often
   changed, then mandatory notices are played by a separate text-to-speech. What "often" means is in the thresholds.
 - Keypad digits never go to Gemini. (In this item the keypad is not used; spoken digits are a probe, see the sentences.)
+- Decided 2026-12-24 (S2S-D9, S2S-D10, as recommended): the gates G1 to G5 below as written, plus a target of 1.5 s time to
+  first audio that is recorded and does not decide anything; spend cap 2 USD for S2S-1 and 3 USD for S2S-2; test audio from
+  the Windows voice Microsoft Heami Desktop (16 kHz mono) instead of MeloTTS; the working session runs the paid trials with
+  `GEMINI_API_KEY` in the environment and the cap enforced in code (it stops by itself), once the owner has connected billing.
 
-## Step 0: connection check of the model (before any trial)
+## Step 0: connection check of the model (before any trial) - done 2026-12-24
 
 Checked fact, reported by the orchestrator session: on 2026-12-23 `GET /v1beta/models` with the owner's key listed
 `gemini-live-1` with an empty `supportedGenerationMethods`, while `gemini-4-live` and `gemini-3.8-live` listed
@@ -34,10 +39,27 @@ The first step of the run, before the 120 trials and at a cost of a few cents at
 or the error text), together with the `language_code` check (`ko-KR`, then `ko`). If the surface the docs name for it
 (the Live Interactions API) works, say so and use that if the runner can; otherwise:
 
+**Result (2026-12-24, free tier, by the orchestrator session; one run per setting, synthetic sentence "잔액 조회하고 싶어요.",
+a fixed reply, `BLOCKING`, `google-genai` 3.12.0, `v1beta`):**
+
+| Setting | End of speech to function call | to first audio | Tokens (prompt / response) |
+|---|---|---|---|
+| `gemini-live-1`, `ko-KR` | 0.34 s | 1.05 s | 516 / 109 |
+| `gemini-live-1`, no language set | 0.31 s | 0.80 s | 516 / 90 |
+| `gemini-4-live`, `ko-KR` | 0.31 s | 0.88 s | 4938 / 306 |
+
+All three connected, produced the input transcription, passed the call argument correctly, and the output transcription
+matched the fixed reply. So `gemini-live-1` over `BidiGenerateContent` is reachable and `ko-KR` is accepted; **no replacement
+model is needed** and the run uses `gemini-live-1` with `ko-KR`. One run per setting is not evidence of stability, and the
+output audio was not listened to. Silence has to be sent after the speech, or the voice activity detection does not end the turn
+(the runner sends 2.5 s).
+
+The fallback that was proposed, kept for the record:
+
 - **Proposed fallback, owner to confirm: `gemini-4-live`.** Same audio price on the pricing page (0.005 USD per minute in,
   0.018 USD per minute out, read 2026-12-24); `BLOCKING` function calls are supported in its default mode per its model
   page (the orchestrator's reading; the capabilities table lists `NON_BLOCKING` as default with `BLOCKING` available, so
-  re-verify in this step). Switching is not automatic: the run stops and asks, because the model is decision S2S-D1
+  re-verify in this step; not needed after the result above). Switching is not automatic: the run stops and asks, because the model is decision S2S-D1
   (ADR 0015). The thresholds and the sentences do not change with the model.
 
 ## What is measured
@@ -83,15 +105,16 @@ engine cannot answer in text mode is replaced, and the number replaced is report
 - Configuration B: `ask_engine` declared with `behavior: BLOCKING`, default thinking.
 - One system instruction, written before the first run and committed as `data/s2s/s2s1_system.md`: for every
   customer utterance call `ask_engine` with what the customer said, then say the returned text and nothing else.
-  Frozen like the sentences. Audio: the sentences synthesised with the project's local Korean TTS (MeloTTS, no cost,
-  clean, synthetic); the owner may add recorded versions later as a separate row.
+  Frozen like the sentences. Audio: the sentences synthesised with the Windows built-in voice Microsoft Heami Desktop
+  (S2S-D10; local, no cost, clean, synthetic; 16 kHz mono, 1.1 to 3.9 s each, 50 s in all; generated by
+  `python -m voxstage.s2s.make_probe_audio`, git-ignored); the owner may add recorded versions later as a separate row.
 - Interleaved order across configurations; a fixed pause between sessions to stay below the rate limits.
 
 Rules, as in S2-1: the sentences, the instruction and the thresholds are fixed before the first run and are not tuned
 on results. One headline run per configuration. Any change after the first run is listed with the reason, and a re-run
 is reported as a second run beside the first, never in place of it.
 
-## Thresholds (proposed, owner to confirm)
+## Thresholds (confirmed by the owner 2026-12-24)
 
 Counted per configuration. n is small (60 trials for M1, 15 for M2), so the report gives counts, not only rates.
 
@@ -111,23 +134,40 @@ Outcome, per configuration:
 - G3 red or G4 median fails: stop, the owner decides.
 - If both configurations reach an outcome, the one with all gates passed is used; if both pass, the lower median M4.
 
-The 3.0 s and 6.0 s of G4 and the 10 percent of G1 are the spec author's proposal for a phone-style call, with no
-public source behind them; they are only a way to fix a line before the run. The owner may change any number now, not
-after the first run.
+The 3.0 s and 6.0 s of G4 and the 10 percent of G1 were the spec author's proposal for a phone-style call, with no public
+source behind them; they are only a way to fix a line before the run, and the owner confirmed them unchanged. Beside G4 the
+report states whether the median met the target of 1.5 s (recorded, never a pass or fail).
 
-## Files to add
+## Files to add (built 2026-12-25)
 
-- `data/s2s/s2s1_sentences.yaml`, `data/s2s/s2s1_system.md`, `data/s2s/s2s1_thresholds.yaml` (frozen before the run;
-  the thresholds above as data, read by the report code and by nothing else).
-- `voxstage/s2s/__init__.py`, `voxstage/s2s/measure.py` (pure functions: normalisation, CER, wording check, same-route
-  check, time to first audio from events, the gate and outcome decision), `voxstage/s2s/feasibility.py` (the runner:
-  synthesise or load audio, open the session, send audio, answer `ask_engine` through the engine with `step()`, write
-  the JSONL event log; needs the `google-genai` extra and a key in the environment, refuses to start without both and
-  without an explicit `--max-usd` argument).
-- `pyproject.toml`: an extra `s2s` (adds nothing that is not already in `gemini`, unless the build needs it, and the
-  report says so). The base install and the test suite do not need it.
-- `tests/test_s2s_measure.py` (no network).
-- `docs/ledger/s2s-1-feasibility.md` (the run report), a row in `docs/stage-comparison.md` is not added (this is not a stage).
+- `data/s2s/s2s1_sentences.yaml`, `data/s2s/s2s1_system.md`, `data/s2s/s2s1_thresholds.yaml` (frozen; the thresholds as data,
+  read by `voxstage/s2s/measure.py` and by nothing else), `data/s2s/prices.yaml` (list prices with date and URL).
+- `voxstage/s2s/measure.py` (pure: normalisation, CER, wording check, same-route check, time to first audio, gates, outcome),
+  `budget.py` (the spend cap in code), `engine.py` (one engine session driven through `step()`; prime turns go to the engine
+  only), `live.py` (the Live port, a scripted `FakeLive`, the Gemini adapter), `feasibility.py` (the runner, scorer, report
+  and command line), `make_probe_audio.py` and `sapi_tts.ps1` (test audio).
+- `tests/test_s2s_measure.py`, `test_s2s_budget.py`, `test_s2s_feasibility.py`, `test_s2s_data.py` (no network, no key).
+- `docs/ledger/s2s-1-feasibility.md`: the run report, written by `python -m voxstage.s2s.feasibility report` after the run.
+- No `s2s` extra in `pyproject.toml`: the existing `gemini` extra (`google-genai`) is all the runner needs.
+
+## How the run is started and stopped
+
+```
+python -m voxstage.s2s.make_probe_audio                      # once; Windows voice, local, free
+python -m voxstage.s2s.feasibility plan                      # trial count and time estimate
+python -m voxstage.s2s.feasibility run --paid --max-usd 2 --workers 3     # paid; key in GEMINI_API_KEY
+python -m voxstage.s2s.feasibility report --out docs/ledger/s2s-1-feasibility.md
+```
+
+- `--max-usd` is required and may not exceed the 2 USD of the thresholds file; `--paid` is required for a real run;
+  `--fake` runs the whole flow against a scripted model with no network, no key and no cost.
+- Before each trial the runner reserves a projected cost (the largest finished trial times 1.5, at least 0.05 USD). If the
+  total spent plus that projection would pass the cap, it stops before starting the trial. The total is kept in
+  `runs/s2s1/budget.json`, so a restart continues from it. A finished trial is never run again; a trial that was started and
+  not finished counts at its reservation and is run again. A trial is priced as the larger of the token estimate (every prompt
+  token at the audio input price) and the audio-minutes estimate, so the figure errs high.
+- It also stops when more than 10 percent of at least 10 trials ended in an error (rate limits included). The key value is
+  read by the adapter only and is scrubbed from every stored error text.
 
 ## Tests
 
@@ -154,7 +194,7 @@ call, every changed wording, every route difference.
 
 ## Done when
 
-- The thresholds are confirmed by the owner and the confirmation is in the decision sheet.
+- The thresholds are confirmed by the owner and the confirmation is in the decision sheet (done 2026-12-24).
 - The 120 trials ran (or the run stopped on a stop rule and the report says where), the report is written, and the
   outcome (stable, B, C, B and C, or stop) is stated with the numbers that decide it.
 - Tests pass; no key, no audio of a real person and no customer data in the repository.
@@ -165,16 +205,23 @@ call, every changed wording, every route difference.
 - If spend would pass the cap, stop the run and report the spend so far.
 - If step 0 fails for `gemini-live-1` on every surface, or the key has no access, stop and report; do not switch model on your own (`gemini-4-live` is a proposed fallback for the owner to confirm).
 - On rate-limit errors (`RESOURCE_EXHAUSTED`) in more than 10 percent of trials, stop; do not retry in a loop.
-- The free tier allows 20 requests a day and uses submitted content to improve the vendor's products (only synthetic
-  data goes through in any case), so a 120-trial run needs a paid key. The run does not start on the free tier.
+- The free tier allows 20 requests a day, so the 120-trial run needs a paid key with billing connected; the run does not
+  start on the free tier. (Only synthetic data goes through in any case.)
 - If a measurement would need a held-out field, stop that part and note it.
 
-## Questions only the owner can answer (before `ready`)
+## Cost and time of the 120 trials (estimate, not a measurement)
 
-1. Confirm or change the thresholds of G1 to G5.
-2. Spend cap for S2S-1: proposed 2 USD (the author's arithmetic from list prices puts 120 short trials well under 1 USD,
-   not measured). Not covered by the 10 USD cap of S2S-3, which is for S2S-3 only.
-3. The paid key: the owner creates it, puts it in the environment of the run (`GEMINI_API_KEY`), and starts the run; the
-   assistant never handles or stores the key.
-4. Audio source: local MeloTTS Korean (proposed, free, clean) or the owner's own recording of the 20 sentences.
-5. Whether `gemini-4-live` may replace `gemini-live-1` if step 0 shows it unreachable (proposed: yes, same price; then ADR 0015 and decision S2S-D1 get a dated note, not a rewrite).
+- Cost: step 0 used 516 prompt and 109 response tokens for a 2 s sentence and a short reply, about 0.003 USD by the runner's
+  pricing. Replies of FAQ length are longer, so the author expects 0.004 to 0.008 USD per trial, **0.5 to 1.0 USD for 120**,
+  and not above 2 USD even if every trial cost twice that. The cap makes the last point certain, not the estimate.
+- Time: each trial is about 1 s to connect, 2.5 s of speech on average, 2.5 s of trailing silence, 3 to 10 s of reply and a 1 s
+  pause, so 12 to 16 s: about 25 to 32 minutes with one worker, about 10 minutes with three (the paid limits are far above that).
+
+## Changes from the spec as first written
+
+The audio voice (Heami instead of MeloTTS), who starts the paid run (the working session, under the cap in code, instead of the
+owner by hand), the 1.5 s target, `--paid`, no new extra, extra modules (`budget.py`, `engine.py`, `live.py`,
+`make_probe_audio.py`), a 2 s grace for a call that arrives after the model has already spoken (a late call is still a call; it
+counts as slow in M4), and the scaling of G1, G2 and G5 to the number of valid trials when a run is partial (6 of 60 is 3 of 30).
+For G2, a wording trial in which the model made no call counts as a missed call (G1), not as changed wording; a trial that ended
+in an API error is left out of every gate and listed.
